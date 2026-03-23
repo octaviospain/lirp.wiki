@@ -146,7 +146,7 @@ data class OrderItem(override val id: Long, val productId: Int) : ReactiveEntity
 }
 
 @LirpRepository
-class OrderItemRepository(ctx: LirpContext) : VolatileRepository<Long, OrderItem>(ctx, "OrderItems") {
+class OrderItemRepository(name: String = "OrderItems") : VolatileRepository<Long, OrderItem>(name) {
     fun create(id: Long, productId: Int): OrderItem {
         val item = OrderItem(id, productId)
         add(item)
@@ -156,9 +156,8 @@ class OrderItemRepository(ctx: LirpContext) : VolatileRepository<Long, OrderItem
 ```
 
 ```java
-var ctx = new LirpContext();
-var productRepo = new ProductRepository(ctx);
-var orderItemRepo = new OrderItemRepository(ctx);
+var productRepo = new ProductRepository("Products");
+var orderItemRepo = new OrderItemRepository("OrderItems");
 
 productRepo.create(1, "Widget");
 var item = orderItemRepo.create(10L, 1);
@@ -170,7 +169,8 @@ if (product.isPresent()) {
     System.out.println(product.get().getName()); // Widget
 }
 
-ctx.close();
+orderItemRepo.close();
+productRepo.close();
 ```
 
 `resolve()` returns `Optional<T>` which is idiomatic in Java. If the referenced entity has not been added to its repository yet, `resolve()` returns `Optional.empty()`.

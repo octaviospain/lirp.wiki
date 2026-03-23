@@ -1,1 +1,121 @@
-Welcome to the lirp wiki!
+# LIRP - Lightweight Reactive Persistence
+
+A Kotlin/Java library where domain entities own their reactivity — property changes automatically notify subscribers, repositories persist transparently.
+
+## What is LIRP?
+
+LIRP is built around a single idea: **domain entities should not be passive data containers**. Inspired by Domain-Driven Design, entities in lirp carry identity and behavior, and they publish their own state changes without external wiring.
+
+Unlike general-purpose reactive toolkits (Kotlin Flow, RxJava, EventBus) where you wire streams yourself, lirp operates at the domain level — **your domain objects _are_ the reactive infrastructure**. A property setter calls `mutateAndPublish` and every subscriber is notified automatically, with zero overhead for unobserved entities thanks to lazy publisher initialization.
+
+Repositories are event publishers too: they emit `CrudEvent`s on add/remove and serve as entity factories through typed `create()` methods.
+
+Built on Kotlin Coroutines and Kotlin Serialization. Targets **JVM 17+, Kotlin 2.3.10**.
+
+---
+
+## Installation
+
+Add the dependencies and KSP plugin to your `build.gradle.kts`:
+
+```kotlin
+plugins {
+    id("com.google.devtools.ksp") version "<ksp-version>"
+}
+
+dependencies {
+    implementation("net.transgressoft:lirp-api:<version>")
+    implementation("net.transgressoft:lirp-core:<version>")
+    ksp("net.transgressoft:lirp-ksp:<version>")
+}
+```
+
+**Requirements:** JVM 17+, Kotlin 2.3.10
+
+The KSP plugin enables `@LirpRepository` and `@ReactiveEntityRef` for zero-config repository registration and aggregate reference wiring.
+
+---
+
+## Your First Reactive Entity
+
+Extend `ReactiveEntityBase` and use `mutateAndPublish` in property setters. That's all it takes for a property to notify subscribers:
+
+```kotlin
+data class Product(override val id: Int, var name: String) : ReactiveEntityBase<Int, Product>() {
+    var price: Double = 0.0
+        set(value) { mutateAndPublish(value, field) { field = it } }
+
+    override val uniqueId = "product-$id"
+    override fun clone() = copy()
+}
+```
+
+Two required overrides:
+- `uniqueId` — a stable string key used for cross-repository operations
+- `clone()` — captures entity state before a mutation for event payloads
+
+---
+
+## Your First Repository
+
+Annotate with `@LirpRepository` for automatic registration. Expose a typed factory method to create entities:
+
+```kotlin
+@LirpRepository
+class ProductRepository : VolatileRepository<Int, Product>("Products") {
+    fun create(id: Int, name: String): Product {
+        val product = Product(id, name)
+        add(product)
+        return product
+    }
+}
+```
+
+The `@LirpRepository` annotation (processed by the KSP plugin) registers `ProductRepository` in the default `LirpContext` at construction time — no manual registration needed.
+
+---
+
+## Subscribing to Changes
+
+### Entity-level subscriptions
+
+Observe a specific entity instance. The publisher is created lazily — zero overhead until the first `subscribe` call:
+
+```kotlin
+val repo = ProductRepository()
+val product = repo.create(1, "Widget")
+
+product.subscribe { event ->
+    println("Price changed: ${event.oldEntity.price} -> ${event.newEntity.price}")
+}
+
+product.price = 29.99  // prints: Price changed: 0.0 -> 29.99
+```
+
+### Repository-level subscriptions
+
+Observe all CRUD operations across the entire collection:
+
+```kotlin
+repo.subscribe(CrudEvent.Type.CREATE) { event ->
+    println("Added: ${event.entities.values}")
+}
+
+repo.subscribe(CrudEvent.Type.DELETE) { event ->
+    println("Removed: ${event.entities.values}")
+}
+```
+
+---
+
+## Wiki Pages
+
+| Page | Contents |
+|------|----------|
+| [Core Concepts](Core-Concepts) | Reactive entities, `mutateAndPublish`, lazy publishers, event system, subscription patterns |
+| [DDD & Aggregates](DDD-and-Aggregates) | `@ReactiveEntityRef`, `aggregateRef()`, bubble-up, cascade, `@LirpRepository`, context scoping |
+| [Persistence](Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
+| [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
+| [Architecture Overview](Architecture-Overview) | Entity hierarchy, event flow, module dependency, repository lifecycle diagrams |
+
+**Next:** [Core Concepts](Core-Concepts)

@@ -15,15 +15,17 @@ classDiagram
     ReactiveEntity <|.. ReactiveEntityBase
 
     class LirpEntity {
+        <<interface>>
+    }
+
+    class IdentifiableEntity {
+        <<interface>>
         +id: K
         +uniqueId: String
     }
 
-    class IdentifiableEntity {
-        +name: String
-    }
-
     class ReactiveEntity {
+        <<interface>>
         +changes: SharedFlow
         +lastDateModified: LocalDateTime
         +isClosed: Boolean
@@ -34,15 +36,15 @@ classDiagram
     }
 
     class ReactiveEntityBase {
+        <<abstract>>
         #mutateAndPublish(newVal, oldVal, setter)
-        #publisherRef: AtomicReference
     }
 ```
 
-- **`LirpEntity`** — marker interface. Provides `id` (typed key) and `uniqueId` (string identifier for cross-repository lookups).
-- **`IdentifiableEntity`** — adds a human-readable `name`.
-- **`ReactiveEntity`** — adds pub-sub lifecycle: `subscribe`, `emitAsync`, `changes` Flow, `isClosed`, `close()`. Publishers are lazily initialized — zero overhead for unobserved entities.
-- **`ReactiveEntityBase`** — the concrete base class you extend. `mutateAndPublish` is the one-liner that property setters call to notify subscribers and capture before/after snapshots.
+- **`LirpEntity`** — marker interface with no members. Tags a class as a lirp entity.
+- **`IdentifiableEntity`** — adds `id` (typed key) and `uniqueId` (string identifier unique across repositories). Also extends `Cloneable`.
+- **`ReactiveEntity`** — adds pub-sub lifecycle: `subscribe`, `emitAsync`, `changes` Flow, `isClosed`, `close()`. Also implements `Flow.Publisher`. Publishers are lazily initialized — zero overhead for unobserved entities.
+- **`ReactiveEntityBase`** — the abstract base class you extend. `mutateAndPublish` is the one-liner that property setters call to notify subscribers and capture before/after snapshots.
 
 ---
 

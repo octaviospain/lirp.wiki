@@ -1,6 +1,6 @@
 # Core Concepts
 
-This page covers the fundamental building blocks of LIRP: reactive entities, the `mutateAndPublish` pattern, the event system, and the two subscription models.
+This page covers the fundamental building blocks of LIRP: reactive entities, the `reactiveProperty()` delegate, the event system, and the two subscription models.
 
 ---
 
@@ -8,43 +8,60 @@ This page covers the fundamental building blocks of LIRP: reactive entities, the
 
 Every domain entity in LIRP extends `ReactiveEntityBase<K, R>`, where `K` is the ID type and `R` is the concrete entity type. This base class wires up the publish-subscribe machinery automatically.
 
-### The mutateAndPublish Pattern
+### The reactiveProperty Delegate
 
-Every observable property setter calls `mutateAndPublish` instead of assigning directly. This single call captures the pre-mutation state, applies the change, and notifies all active subscribers:
+Observable properties are declared using the `reactiveProperty()` delegate factory. Assigning a new value to such a property captures the pre-mutation state, applies the change, and notifies all active subscribers:
 
 ```kotlin
-data class Product(override val id: Int, var name: String) : ReactiveEntityBase<Int, Product>() {
+data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0, initialStock: Int = 0) :
+    ReactiveEntityBase<Int, Product>() {
 
-    var price: Double = 0.0
-        set(value) { mutateAndPublish(value, field) { field = it } }
-
-    var stock: Int = 0
-        set(value) { mutateAndPublish(value, field) { field = it } }
+    var price: Double by reactiveProperty(initialPrice)
+    var stock: Int by reactiveProperty(initialStock)
 
     override val uniqueId = "product-$id"
-    override fun clone() = copy()
+    override fun clone() = Product(id, name, price, stock)
 }
 ```
 
-The three arguments to `mutateAndPublish` are:
-1. The new value
-2. The current field value (captured before mutation)
-3. A setter lambda that actually applies the change
+The `reactiveProperty(initialValue)` overload is used for simple properties where the initial value is passed through the constructor. A second overload accepts explicit getter and setter lambdas for properties that require a separate backing field (for example, `@Serializable` entities that need to exclude the delegate from serialization):
 
-If `newValue == oldValue`, the call is a no-op — no event is emitted and no subscribers are notified.
+```kotlin
+@Serializable
+data class Product(override val id: Int, var name: String, val _price: Double = 0.0) :
+    ReactiveEntityBase<Int, Product>() {
+
+    @Transient
+    override var price: Double by reactiveProperty({ _price }, { _price = it })
+
+    override val uniqueId = "product-$id"
+    override fun clone() = Product(id, name, _price)
+}
+```
+
+If the assigned value equals the current value, the assignment is a no-op — no event is emitted and no subscribers are notified.
+
+**Block-level mutations:** For complex mutations that change multiple fields atomically (for example, modifying a map or updating several properties as a unit), the `mutateAndPublish { }` block overload is retained:
+
+```kotlin
+fun applyDiscount(percent: Double) = mutateAndPublish {
+    price = price * (1 - percent / 100)
+    stock -= 1
+}
+```
 
 ### Required Overrides
 
 Every entity must provide two overrides:
 
 - **`uniqueId`** — a stable string identifier used by aggregate references and cross-repository operations. Typically `"${entityType}-$id"`.
-- **`clone()`** — a deep copy that captures pre-mutation state for event payloads. For `data class`, this is just `copy()`.
+- **`clone()`** — a deep copy that captures pre-mutation state for event payloads. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
 
 ---
 
 ## Lazy Publisher Initialization
 
-Entity publishers are only created when the first subscriber registers. Before that, `mutateAndPublish` checks whether any subscriber exists and skips event construction entirely — zero overhead for unobserved entities.
+Entity publishers are only created when the first subscriber registers. Before that, the delegate checks whether any subscriber exists and skips event construction entirely — zero overhead for unobserved entities.
 
 Entity lifecycle states:
 
@@ -88,7 +105,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 
 ### MutationEvent — emitted by entities
 
-`MutationEvent` is published by an entity whenever a property changes via `mutateAndPublish`. It carries both the state before and after the change:
+`MutationEvent` is published by an entity whenever a reactive property changes. It carries both the state before and after the change:
 
 ```kotlin
 product.subscribe { event: MutationEvent<Int, Product> ->
@@ -151,7 +168,7 @@ val subscription = product.subscribe { event ->
 product.price = 29.99   // prints: 0.0 -> 29.99
 product.price = 49.99   // prints: 29.99 -> 49.99
 
-product.stock = 100     // also triggers — any mutateAndPublish property fires the same subscription
+product.stock = 100     // also triggers — any reactiveProperty assignment fires the same subscription
 ```
 
 Entity-level subscriptions are useful when you need fine-grained control: react only to changes on a specific instance, or differentiate between which property changed by comparing `oldEntity` and `newEntity`.

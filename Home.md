@@ -6,7 +6,7 @@ A Kotlin/Java library where domain entities own their reactivity — property ch
 
 LIRP is built around a single idea: **domain entities should not be passive data containers**. Inspired by Domain-Driven Design, entities in lirp carry identity and behavior, and they publish their own state changes without external wiring.
 
-Unlike general-purpose reactive toolkits (Kotlin Flow, RxJava, EventBus) where you wire streams yourself, lirp operates at the domain level — **your domain objects _are_ the reactive infrastructure**. A property setter calls `mutateAndPublish` and every subscriber is notified automatically, with zero overhead for unobserved entities thanks to lazy publisher initialization.
+Unlike general-purpose reactive toolkits (Kotlin Flow, RxJava, EventBus) where you wire streams yourself, lirp operates at the domain level — **your domain objects _are_ the reactive infrastructure**. A property declared with `reactiveProperty()` automatically notifies every subscriber on assignment, with zero overhead for unobserved entities thanks to lazy publisher initialization.
 
 Repositories are event publishers too: they emit `CrudEvent`s on add/remove and serve as entity factories through typed `create()` methods.
 
@@ -38,15 +38,14 @@ The KSP plugin enables `@LirpRepository` and `@ReactiveEntityRef` for zero-confi
 
 ## Your First Reactive Entity
 
-Extend `ReactiveEntityBase` and use `mutateAndPublish` in property setters. That's all it takes for a property to notify subscribers:
+Extend `ReactiveEntityBase` and declare observable properties with `by reactiveProperty(init)`. That's all it takes for a property to notify subscribers:
 
 ```kotlin
-data class Product(override val id: Int, var name: String) : ReactiveEntityBase<Int, Product>() {
-    var price: Double = 0.0
-        set(value) { mutateAndPublish(value, field) { field = it } }
+data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
+    var price: Double by reactiveProperty(initialPrice)
 
     override val uniqueId = "product-$id"
-    override fun clone() = copy()
+    override fun clone() = Product(id, name, price)
 }
 ```
 
@@ -112,7 +111,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 
 | Page | Contents |
 |------|----------|
-| [Core Concepts](Core-Concepts) | Reactive entities, `mutateAndPublish`, lazy publishers, event system, subscription patterns |
+| [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
 | [DDD & Aggregates](DDD-and-Aggregates) | `@ReactiveEntityRef`, `aggregateRef()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |

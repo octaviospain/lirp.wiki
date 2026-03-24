@@ -11,25 +11,25 @@ In DDD, an aggregate root owns and controls access to related entities. LIRP mod
 An aggregate reference holds the ID of the referenced entity and resolves it lazily from the registered repository. No foreign-key fields or join queries — just a property that looks like any other:
 
 ```kotlin
-data class Category(override val id: Int, var label: String) : ReactiveEntityBase<Int, Category>() {
-    var description: String = ""
-        set(value) { mutateAndPublish(value, field) { field = it } }
+data class Category(override val id: Int, var label: String, initialDescription: String = "") :
+    ReactiveEntityBase<Int, Category>() {
+
+    var description: String by reactiveProperty(initialDescription)
 
     override val uniqueId = "category-$id"
-    override fun clone() = copy()
+    override fun clone() = Category(id, label, description)
 }
 
-data class Product(override val id: Int, var name: String, val categoryId: Int) :
+data class Product(override val id: Int, var name: String, val categoryId: Int, initialPrice: Double = 0.0) :
     ReactiveEntityBase<Int, Product>() {
 
-    var price: Double = 0.0
-        set(value) { mutateAndPublish(value, field) { field = it } }
+    var price: Double by reactiveProperty(initialPrice)
 
     @ReactiveEntityRef(bubbleUp = true, onDelete = CascadeAction.DETACH)
     val category by aggregateRef<Category, Int> { categoryId }
 
     override val uniqueId = "product-$id"
-    override fun clone() = copy()
+    override fun clone() = Product(id, name, categoryId, price)
 }
 ```
 

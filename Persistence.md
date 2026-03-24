@@ -16,12 +16,11 @@ lirp provides two repository implementations for entities and a specialized repo
 
 ```kotlin
 @Serializable
-data class Product(override val id: Int, var name: String) : ReactiveEntityBase<Int, Product>() {
-    var price: Double = 0.0
-        set(value) { mutateAndPublish(value, field) { field = it } }
+data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
+    var price: Double by reactiveProperty(initialPrice)
 
     override val uniqueId = "product-$id"
-    override fun clone() = copy()
+    override fun clone() = Product(id, name, price)
 }
 
 @LirpRepository

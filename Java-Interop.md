@@ -13,15 +13,14 @@ Define your entity in Kotlin (or Java via a Kotlin-defined base class). The `Rea
 ```kotlin
 // Product.kt — define in Kotlin
 @Serializable
-data class Product(override val id: Int, var name: String) : ReactiveEntityBase<Int, Product>() {
-    var price: Double = 0.0
-        set(value) { mutateAndPublish(value, field) { field = it } }
+data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
+    var price: Double by reactiveProperty(initialPrice)
 
     override val uniqueId = "product-$id"
-    override fun clone() = copy()
+    override fun clone() = Product(id, name, price)
 
     fun updatePrice(newPrice: Double) { price = newPrice }
-    fun updateName(newName: String) { name = newName; mutateAndPublish(newName, name) { name = it } }
+    fun updateName(newName: String) { name = newName }
 }
 ```
 
@@ -33,7 +32,7 @@ System.out.println(product.getId());    // 1
 System.out.println(product.getName());  // Widget
 ```
 
-Property access from Java uses generated getters (`getId()`, `getName()`). Mutable properties use setters (`setPrice()`), though for reactive properties it is better to call the update method that calls `mutateAndPublish` internally.
+Property access from Java uses generated getters (`getId()`, `getName()`). For reactive properties backed by `reactiveProperty()`, the Kotlin delegate handles notification — Java callers should use the named update methods (`updatePrice()`, `updateName()`) which simply assign to the delegate-backed property and trigger the reactive notification automatically.
 
 ---
 

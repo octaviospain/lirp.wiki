@@ -4,6 +4,39 @@ lirp provides two repository implementations for entities and a specialized repo
 
 ---
 
+## Persistence Class Hierarchy
+
+lirp organizes its persistence types in a clear layered hierarchy:
+
+```
+Repository<K, R> (interface, lirp-api)
+  └── PersistentRepository<K, R> (interface, lirp-api)
+        └── JsonRepository<K, R> (interface, lirp-api)
+
+VolatileRepository<K, R> (class, lirp-core)
+  └── PersistentRepositoryBase<K, R> (abstract class, lirp-core)
+        └── JsonFileRepository<K, R> (class, lirp-core)
+```
+
+### PersistentRepository
+
+`PersistentRepository<K, R>` extends `Repository<K, R>` with `Closeable` lifecycle management. It is the type discriminator between volatile (in-memory) and durable repositories — any repository that persists state beyond the JVM lifetime implements this interface.
+
+### PersistentRepositoryBase
+
+`PersistentRepositoryBase<K, R>` is the abstract foundation for all durable backends. It extends `VolatileRepository` and provides:
+
+- **Entity mutation subscriptions:** Automatically subscribes to each entity's mutation events on `add()` and cancels the subscription on `remove()` or `close()`. Subclasses do not need to manage subscriptions themselves.
+- **Closed lifecycle guard:** All mutating operations (`add`, `remove`, `removeAll`, `clear`) throw `IllegalStateException` after the repository is closed.
+- **Dirty tracking:** An `AtomicBoolean dirty` flag is set to `true` on every mutation. After a successful persistence write, the flag is reset to `false`.
+- **`onDirty()` hook:** Called by the base class after each mutation (and by entity subscriptions on property changes). Subclasses implement this to trigger their specific storage mechanism.
+
+`JsonFileRepository` implements `onDirty()` to send a signal to its debounced serialization channel. A future `SqlRepository` would schedule a database write in the same hook.
+
+The `close()` in `PersistentRepositoryBase` cancels all entity subscriptions and then calls `super.close()`. Subclasses that need additional cleanup (such as flushing pending writes) should perform that cleanup before calling `super.close()`.
+
+---
+
 ## VolatileRepository
 
 `VolatileRepository` is the in-memory repository. Data lives for the lifetime of the object — it is lost when the repository is garbage collected or explicitly closed.
@@ -49,7 +82,9 @@ repo.close()
 
 ## JsonFileRepository
 
-`JsonFileRepository` extends `VolatileRepository` with automatic JSON persistence. Every mutation — add, remove, or entity property change — eventually produces a file write. The write is debounced so a burst of mutations within the debounce window results in a single file write.
+`JsonFileRepository` extends `PersistentRepositoryBase` with automatic JSON persistence. Every mutation — add, remove, or entity property change — eventually produces a file write. The write is debounced so a burst of mutations within the debounce window results in a single file write.
+
+Shared concerns (subscription management, closed-state guards, dirty tracking) are handled by `PersistentRepositoryBase`. `JsonFileRepository` implements `onDirty()` to forward the signal to its internal serialization channel, which drives the debounced write.
 
 On construction, `JsonFileRepository` reads the JSON file and populates the in-memory map, wiring aggregate refs and bubble-up subscriptions for any loaded entities.
 

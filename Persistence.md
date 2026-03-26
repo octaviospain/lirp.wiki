@@ -360,4 +360,137 @@ Properties are excluded from the descriptor when they carry `@PersistenceIgnore`
 
 ---
 
+## KSP Table Generation
+
+`TableDefProcessor` (in `lirp-ksp`) is a KSP 2 processor that generates `{ClassName}_LirpTableDef` objects for annotated entity classes at compile time. No reflection occurs at runtime — all schema metadata is encoded as plain Kotlin objects implementing `LirpTableDef<E>`.
+
+### Annotation-to-descriptor workflow
+
+1. Add `ksp(project(":lirp-ksp"))` (or `ksp("net.transgressoft:lirp-ksp:<version>")`) to your module's KSP classpath.
+2. Annotate entities with `@PersistenceMapping` and/or `@PersistenceProperty`.
+3. On the next compilation, KSP generates `{ClassName}_LirpTableDef.kt` alongside your source tree.
+4. At runtime, the `lirp-sql` module reads the generated descriptor to build JetBrains Exposed table declarations — no annotation processing occurs at runtime.
+
+### Dual-trigger entry points
+
+`TableDefProcessor` triggers via two independent entry points:
+
+| Entry point | When to use |
+|-------------|-------------|
+| `@PersistenceMapping` on the class | Standard: declares the table for all non-excluded properties |
+| `@PersistenceProperty` on any property (no class `@PersistenceMapping`) | Per-property opt-in without committing to a full class-level declaration |
+
+Both entry points produce the same output format. A single entity is never processed twice — de-duplication is built into the processor.
+
+### Property inclusion and exclusion
+
+By default, all properties with a backing field or a delegate backing (e.g. `by reactiveProperty(...)`) are included unless excluded by one of:
+
+- `@PersistenceIgnore` — explicit opt-out
+- `@ReactiveEntityRef` — aggregate reference delegate (handled by `ReactiveEntityRefProcessor`)
+- `@Transient` — JVM transient marker
+- Computed properties (getter-only, no backing field, no delegate)
+
+### `reactiveProperty()` delegates
+
+Properties declared with `var x: T by reactiveProperty(init)` are included in the descriptor. The processor reads the **declared type** of the property (e.g. `String`), not the delegate type. This is equivalent to a regular `var` property for KSP purposes.
+
+```kotlin
+@PersistenceMapping
+data class Article(
+    override val id: Int,
+    val title: String
+) : ReactiveEntityBase<Int, Article>() {
+    var viewCount: Int by reactiveProperty(0)  // included as IntType column
+    override val uniqueId = "article-$id"
+    override fun clone() = copy()
+}
+```
+
+### Convention defaults
+
+| Property | Default rule |
+|----------|-------------|
+| Table name | snake_case of class name. `ProductItem` → `product_item`. |
+| Column name | snake_case of property name. `createdAt` → `created_at`. |
+| Primary key | Property named `id` with a backing field is marked `primaryKey = true`. |
+| String type | No `length` → `TextType`; `length = N` → `VarcharType(N)`. |
+| Nullability | Inferred from Kotlin type: `String?` → `nullable = true`, `String` → `nullable = false`. |
+
+### `ColumnType` sealed hierarchy
+
+All 12 supported Kotlin-to-column mappings:
+
+| Kotlin type | ColumnType | Notes |
+|------------|------------|-------|
+| `Int` | `ColumnType.IntType` | |
+| `Long` | `ColumnType.LongType` | |
+| `String` (no length) | `ColumnType.TextType` | Default for `String` |
+| `String` (with `@PersistenceProperty(length = N)`) | `ColumnType.VarcharType(N)` | |
+| `Boolean` | `ColumnType.BooleanType` | |
+| `Double` | `ColumnType.DoubleType` | |
+| `Float` | `ColumnType.FloatType` | |
+| `java.util.UUID` | `ColumnType.UuidType` | |
+| `java.time.LocalDate` | `ColumnType.DateType` | |
+| `java.time.LocalDateTime` | `ColumnType.DateTimeType` | |
+| `java.math.BigDecimal` | `ColumnType.DecimalType(precision, scale)` | Requires `@PersistenceProperty(precision, scale)` |
+| Any `enum class` | `ColumnType.EnumType(fqn)` | FQN of the enum class |
+
+Properties with types outside this list trigger a KSP error at compile time: `Unsupported column type 'X' on property 'Y'`. The build fails early — no silent schema mismatches at runtime.
+
+### `ColumnDef` fields
+
+Each column in `LirpTableDef.columns` is a `ColumnDef` data class:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | `String` | Column name (explicit or snake_case convention) |
+| `type` | `ColumnType` | Sealed hierarchy entry |
+| `nullable` | `Boolean` | `true` if Kotlin type is nullable (`T?`) |
+| `primaryKey` | `Boolean` | `true` for the `id` property |
+
+### `LirpTableDef<E>` interface
+
+```kotlin
+interface LirpTableDef<E> {
+    val tableName: String
+    val columns: List<ColumnDef>
+}
+```
+
+`fromRow()` and `toParams()` are intentionally absent — they belong to the `lirp-sql` interpreter layer.
+
+### Complete annotated entity example
+
+```kotlin
+@PersistenceMapping(name = "products")
+data class Product(
+    override val id: Int,
+    @PersistenceProperty(name = "full_name", length = 255) val name: String,
+    @PersistenceProperty(precision = 10, scale = 2) val price: BigDecimal,
+    @PersistenceIgnore val displayLabel: String = ""
+) : ReactiveEntityBase<Int, Product>() {
+    var viewCount: Int by reactiveProperty(0)
+    override val uniqueId = "product-$id"
+    override fun clone() = copy()
+}
+```
+
+Generated at compile time:
+
+```kotlin
+public object Product_LirpTableDef : LirpTableDef<Product> {
+    override val tableName: String = "products"
+    override val columns: List<ColumnDef> = listOf(
+        ColumnDef(name = "id",         type = ColumnType.IntType,          nullable = false, primaryKey = true),
+        ColumnDef(name = "full_name",  type = ColumnType.VarcharType(255), nullable = false, primaryKey = false),
+        ColumnDef(name = "price",      type = ColumnType.DecimalType(10, 2), nullable = false, primaryKey = false),
+        ColumnDef(name = "view_count", type = ColumnType.IntType,          nullable = false, primaryKey = false)
+        // displayLabel excluded by @PersistenceIgnore
+    )
+}
+```
+
+---
+
 **Previous: [DDD & Aggregates](DDD-and-Aggregates) | Next: [Java Interop](Java-Interop)**

@@ -245,4 +245,75 @@ When created via `FlexibleJsonFileRepository`, changes are automatically persist
 
 ---
 
+## SQL Persistence Annotations (v2.0.0)
+
+lirp provides three annotations for mapping entities to relational (SQL) persistence backends. These annotations are read by the `lirp-ksp` processor at compile time to generate `_LirpTableDef` objects — no runtime reflection is involved.
+
+All three use `AnnotationRetention.BINARY`: stored in the class file for KSP, invisible to Java runtime reflection scanners.
+
+### @PersistenceMapping
+
+Placed on an entity **class** to declare its persistence target (table/collection name).
+
+```kotlin
+// build.gradle.kts: ksp(project(":lirp-ksp"))
+
+@PersistenceMapping(name = "customers")
+data class Customer(
+    override val id: Int,
+    val name: String
+) : ReactiveEntityBase<Int, Customer>()
+
+// Convention default — KSP derives "customer_order" from class name:
+@PersistenceMapping
+data class CustomerOrder(
+    override val id: Long,
+    val customerId: Int
+) : ReactiveEntityBase<Long, CustomerOrder>()
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `name` | `""` | Table name. When empty, KSP converts the class name to snake_case. |
+
+### @PersistenceProperty
+
+Placed on an entity **property** to configure its column mapping. Omitting this annotation uses convention defaults.
+
+```kotlin
+@PersistenceMapping
+data class Product(
+    override val id: Int,
+    @PersistenceProperty(name = "full_name", length = 255) val name: String,
+    @PersistenceProperty(precision = 10, scale = 2) val price: BigDecimal
+) : ReactiveEntityBase<Int, Product>()
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `name` | `""` | Column name. When empty, uses the Kotlin property name. |
+| `length` | `-1` | Max character length for string columns. `-1` = backend default. |
+| `precision` | `-1` | Total significant digits for numeric columns. `-1` = backend default. |
+| `scale` | `-1` | Digits to the right of the decimal point. `-1` = backend default. |
+| `type` | `""` | SQL type override (e.g., `"TEXT"`, `"JSONB"`). When empty, inferred from Kotlin type. |
+
+Nullability is inferred from the Kotlin type system: `String` maps to NOT NULL, `String?` maps to nullable. There is no separate `nullable` parameter.
+
+### @PersistenceIgnore
+
+Placed on an entity **property** to exclude it from all persistence mechanisms. KSP skips annotated properties during table definition generation.
+
+```kotlin
+@PersistenceMapping
+data class Customer(
+    override val id: Int,
+    val name: String,
+    @PersistenceIgnore val displayLabel: String get() = "[$id] $name"
+) : ReactiveEntityBase<Int, Customer>()
+```
+
+No parameters. Compilation proves that the property is excluded — the `_LirpTableDef` will not contain a column for it.
+
+---
+
 **Previous: [DDD & Aggregates](DDD-and-Aggregates) | Next: [Java Interop](Java-Interop)**

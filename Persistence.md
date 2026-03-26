@@ -314,6 +314,50 @@ data class Customer(
 
 No parameters. Compilation proves that the property is excluded — the `_LirpTableDef` will not contain a column for it.
 
+### Generated Table Descriptors
+
+When the KSP processor runs, it generates a `{ClassName}_LirpTableDef` object for each annotated entity. The generated object implements `LirpTableDef<E>` and contains:
+
+- `tableName: String` — the resolved table name (explicit or snake_case convention)
+- `columns: List<ColumnDef>` — one entry per included property
+
+Each `ColumnDef` holds:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | `String` | Column name (explicit via `@PersistenceProperty` or snake_case of property name) |
+| `type` | `ColumnType` | Sealed type hierarchy entry describing the SQL type |
+| `nullable` | `Boolean` | Inferred from Kotlin type nullability (`String?` → `true`) |
+| `primaryKey` | `Boolean` | `true` for the `id` property when it has a backing field |
+
+The `ColumnType` sealed hierarchy covers all mappable Kotlin types:
+
+| Kotlin type | ColumnType |
+|------------|------------|
+| `Int` | `ColumnType.IntType` |
+| `Long` | `ColumnType.LongType` |
+| `String` (no length) | `ColumnType.TextType` |
+| `String` (with `@PersistenceProperty(length = N)`) | `ColumnType.VarcharType(N)` |
+| `Boolean` | `ColumnType.BooleanType` |
+| `Double` | `ColumnType.DoubleType` |
+| `Float` | `ColumnType.FloatType` |
+| `java.util.UUID` | `ColumnType.UuidType` |
+| `java.time.LocalDate` | `ColumnType.DateType` |
+| `java.time.LocalDateTime` | `ColumnType.DateTimeType` |
+| `java.math.BigDecimal` | `ColumnType.DecimalType(precision, scale)` |
+| Any `enum class` | `ColumnType.EnumType(fqn)` |
+
+The `lirp-sql` module interprets `LirpTableDef` descriptors at runtime to build JetBrains Exposed table declarations — no Exposed dependency appears in the generated code or in `lirp-api`.
+
+### Dual-Trigger Generation
+
+`TableDefProcessor` triggers generation via two entry points:
+
+1. **`@PersistenceMapping` on the class** — generates a descriptor for the entire class, all non-excluded properties become columns.
+2. **`@PersistenceProperty` on any property (without `@PersistenceMapping` on the class)** — also triggers descriptor generation, enabling annotation-only per-property configuration without a class-level annotation.
+
+Properties are excluded from the descriptor when they carry `@PersistenceIgnore`, `@ReactiveEntityRef`, or `@Transient`, or when they have no backing field (computed properties).
+
 ---
 
 **Previous: [DDD & Aggregates](DDD-and-Aggregates) | Next: [Java Interop](Java-Interop)**

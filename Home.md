@@ -8,7 +8,7 @@ LIRP is built around a single idea: **domain entities should not be passive data
 
 Unlike general-purpose reactive toolkits (Kotlin Flow, RxJava, EventBus) where you wire streams yourself, lirp operates at the domain level — **your domain objects _are_ the reactive infrastructure**. A property declared with `reactiveProperty()` automatically notifies every subscriber on assignment, with zero overhead for unobserved entities thanks to lazy publisher initialization.
 
-Repositories are event publishers too: they emit `CrudEvent`s on add/remove and serve as entity factories through typed `create()` methods.
+Repositories are event publishers too: they emit `CrudEvent`s on add/remove and serve as entity factories through typed `create()` methods. Persistence backends include JSON file repositories and SQL repositories (via `lirp-sql` with JetBrains Exposed and HikariCP).
 
 Built on Kotlin Coroutines and Kotlin Serialization. Targets **JVM 17+, Kotlin 2.3.10**.
 
@@ -113,7 +113,9 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 |------|----------|
 | [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
 | [DDD & Aggregates](DDD-and-Aggregates) | `@ReactiveEntityRef`, `aggregateRef()`, bubble-up, cascade, `@LirpRepository`, context scoping |
-| [Persistence](Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
+| [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
+| [SQL Persistence](SQL-Persistence) | `SqlRepository`, entity annotations, configuration, CRUD, dialect support |
+| [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
 | [Architecture Overview](Architecture-Overview) | Entity hierarchy, event flow, module dependency, repository lifecycle diagrams |
 

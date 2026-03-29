@@ -57,6 +57,29 @@ Every entity must provide two overrides:
 - **`uniqueId`** — a stable string identifier used by aggregate references and cross-repository operations. Typically `"${entityType}-$id"`.
 - **`clone()`** — a deep copy that captures pre-mutation state for event payloads. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
 
+### Event Suppression for Clone
+
+When `clone()` needs to set reactive properties on the copy, the setters would normally trigger `mutateAndPublish`, which calls `clone()` again — causing infinite recursion. The `withEventsDisabled {}` block suppresses event emission while still executing the mutation:
+
+```kotlin
+override fun clone(): Product = Product(id).apply {
+    withEventsDisabled {
+        name = this@Product.name
+        price = this@Product.price
+    }
+}
+```
+
+Three protected methods are available on `ReactiveEntityBase`:
+
+| Method | Description |
+|--------|-------------|
+| `disableEvents()` | Suppresses emission until `enableEvents()` is called |
+| `enableEvents()` | Restores normal event emission |
+| `withEventsDisabled { }` | Scoped suppression — restores state even if the block throws |
+
+When events are disabled, `mutateAndPublish` and reactive property delegates still execute the mutation action, but skip the clone-compare and event emission steps.
+
 ---
 
 ## Lazy Publisher Initialization

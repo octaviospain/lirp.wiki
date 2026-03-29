@@ -130,7 +130,7 @@ For `VolatileRepository`, the JSON persist step is absent — mutations emit eve
 
 ## Aggregate Reference Resolution
 
-When an entity declares a `@ReactiveEntityRef` field, `AggregateRefDelegate` resolves the reference by querying the appropriate registry from `LirpContext`:
+When an entity declares a `@Aggregate` field, `AggregateRefDelegate` resolves the reference by querying the appropriate registry from `LirpContext`:
 
 ```mermaid
 sequenceDiagram

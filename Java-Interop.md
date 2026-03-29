@@ -131,13 +131,13 @@ var subscription = product.subscribe(
 
 ## Aggregate References in Java
 
-If your entity uses `@ReactiveEntityRef`, access the reference via the generated getter and call `resolve()`:
+If your entity uses `@Aggregate`, access the reference via the generated getter and call `resolve()`:
 
 ```kotlin
 // OrderItem.kt — entity with a reference to a Product
 data class OrderItem(override val id: Long, val productId: Int) : ReactiveEntityBase<Long, OrderItem>() {
-    @ReactiveEntityRef(onDelete = CascadeAction.DETACH)
-    val product by aggregateRef<Product, Int>(productId)
+    @Aggregate(onDelete = CascadeAction.DETACH)
+    val product by aggregate<Product, Int> { productId }
 
     override val uniqueId = "orderitem-$id"
     override fun clone() = copy()
@@ -273,7 +273,7 @@ try (var repo = new ProductRepository()) {
 | Event data | `event.newEntity.price` | `event.getNewEntity().getPrice()` |
 | findById / findFirst | Returns `Optional<T>` | Same — works naturally |
 | searchStream | Returns `Sequence<T>` | Returns `Stream<T>` |
-| `@ReactiveEntityRef` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
+| `@Aggregate` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
 | Close | `use { }` block | try-with-resources |
 
 - Use `Consumer` overloads for subscriptions — no Kotlin suspend functions needed from Java

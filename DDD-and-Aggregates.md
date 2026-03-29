@@ -1,12 +1,12 @@
 # DDD & Aggregates
 
-This page covers LIRP's Domain-Driven Design features: aggregate references, bubble-up event propagation, cascade configuration, and zero-config repository registration.
+This page covers LIRP's Domain-Driven Design features: aggregate references, collection references, bubble-up event propagation, cascade configuration, and zero-config repository registration.
 
 ---
 
 ## Aggregate References
 
-In DDD, an aggregate root owns and controls access to related entities. LIRP models these relationships with the `@ReactiveEntityRef` annotation combined with the `aggregateRef()` property delegate.
+In DDD, an aggregate root owns and controls access to related entities. LIRP models these relationships with the `@Aggregate` annotation combined with the `aggregate()` property delegate.
 
 An aggregate reference holds the ID of the referenced entity and resolves it lazily from the registered repository. No foreign-key fields or join queries — just a property that looks like any other:
 
@@ -25,22 +25,22 @@ data class Product(override val id: Int, var name: String, val categoryId: Int, 
 
     var price: Double by reactiveProperty(initialPrice)
 
-    @ReactiveEntityRef(bubbleUp = true, onDelete = CascadeAction.DETACH)
-    val category by aggregateRef<Category, Int> { categoryId }
+    @Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
+    val category by aggregate<Category, Int> { categoryId }
 
     override val uniqueId = "product-$id"
     override fun clone() = Product(id, name, categoryId, price)
 }
 ```
 
-The `aggregateRef<Category, Int> { categoryId }` delegate:
+The `aggregate<Category, Int> { categoryId }` delegate:
 - Takes the referenced entity type (`Category`) and its ID type (`Int`)
 - Takes a lambda that returns the current ID from the owning entity (`{ categoryId }`)
 - Implements the `ReactiveEntityReference<Category, Int>` interface
 
 The delegate is bound to the `Category` registry automatically when `Product` is added to its repository.
 
-> **KSP required:** `@ReactiveEntityRef` requires the `lirp-ksp` processor applied via the KSP Gradle plugin. Without it, the annotation has no effect at runtime.
+> **KSP required:** `@Aggregate` requires the `lirp-ksp` processor applied via the KSP Gradle plugin. Without it, the annotation has no effect at runtime.
 
 ---
 
@@ -86,7 +86,7 @@ The delegate must be bound before `resolve()` can return a result. Binding happe
 
 ## Bubble-Up Propagation
 
-When `bubbleUp = true` on `@ReactiveEntityRef`, mutations to the referenced entity are forwarded to the referencing entity's subscribers as `AggregateMutationEvent`. This lets Product subscribers react to Category changes without subscribing to the Category directly:
+When `bubbleUp = true` on `@Aggregate`, mutations to the referenced entity are forwarded to the referencing entity's subscribers as `AggregateMutationEvent`. This lets Product subscribers react to Category changes without subscribing to the Category directly:
 
 ```kotlin
 val product = productRepo.create(10, "Laptop", categoryId = 1)
@@ -117,17 +117,77 @@ electronics.label = "Consumer Electronics"
 
 ---
 
+## Collection References
+
+When an entity holds a collection of related IDs, use `aggregateList` (ordered, allows duplicates) or `aggregateSet` (unique elements) instead of `aggregate`. Both implement `ReactiveEntityCollectionReference` and are resolved via `resolveAll()`.
+
+### aggregateList
+
+Returns a `List<E>` preserving the order and duplicates of the ID provider:
+
+```kotlin
+class Playlist(override val id: Long, val name: String, val trackIds: List<Int>) :
+    ReactiveEntityBase<Long, Playlist>() {
+
+    @Aggregate(onDelete = CascadeAction.CASCADE)
+    @Transient
+    val tracks by aggregateList<Track, Int> { trackIds }
+
+    override val uniqueId = "playlist-$id"
+    override fun clone() = copy()
+}
+
+val tracks: List<Track> = playlist.tracks.resolveAll()
+```
+
+### aggregateSet
+
+Returns a `Set<E>` — elements are unique, order is not guaranteed:
+
+```kotlin
+class Artist(override val id: Long, val name: String, val albumIds: Set<Int>) :
+    ReactiveEntityBase<Long, Artist>() {
+
+    @Aggregate(onDelete = CascadeAction.NONE)
+    @Transient
+    val albums by aggregateSet<Album, Int> { albumIds }
+
+    override val uniqueId = "artist-$id"
+    override fun clone() = copy()
+}
+
+val albums: Set<Album> = artist.albums.resolveAll()
+```
+
+### Cascade for collection references
+
+The `onDelete` parameter works the same as for single references. The **default cascade for collection references is `NONE`** — unlike `DETACH` for single references:
+
+| CascadeAction | Single ref default | Collection ref default | Behaviour |
+|---------------|-------------------|------------------------|-----------|
+| DETACH | default | — | Cancels bubble-up subscription |
+| CASCADE | — | — | Removes each referenced entity |
+| RESTRICT | — | — | Blocks deletion if referenced |
+| NONE | — | default | No action |
+
+### Limitations
+
+- **Bubble-up is not supported** for collection references. Only single `aggregate()` delegates support `bubbleUp = true`.
+- **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically.
+
+---
+
 ## Cascade Configuration
 
-`@ReactiveEntityRef` accepts an `onDelete` parameter that controls what happens when the referencing entity (`Product`) is removed from its repository:
+`@Aggregate` accepts an `onDelete` parameter that controls what happens when the referencing entity (`Product`) is removed from its repository:
 
 ### CascadeAction.DETACH (default)
 
 Cancels any active bubble-up subscription to the referenced entity. The referenced entity remains in its own repository untouched:
 
 ```kotlin
-@ReactiveEntityRef(bubbleUp = true, onDelete = CascadeAction.DETACH)
-val category by aggregateRef<Category, Int> { categoryId }
+@Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
+val category by aggregate<Category, Int> { categoryId }
 ```
 
 ### CascadeAction.CASCADE
@@ -135,8 +195,8 @@ val category by aggregateRef<Category, Int> { categoryId }
 Removes the referenced entity from its own repository when the referencing entity is deleted. Useful for owned relationships where the child has no meaning without the parent:
 
 ```kotlin
-@ReactiveEntityRef(onDelete = CascadeAction.CASCADE)
-val thumbnail by aggregateRef<ProductImage, Int> { thumbnailId }
+@Aggregate(onDelete = CascadeAction.CASCADE)
+val thumbnail by aggregate<ProductImage, Int> { thumbnailId }
 ```
 
 Deletion is unconditional — no reference counting. If multiple products reference the same image, each deletion will attempt to remove it independently.
@@ -146,8 +206,8 @@ Deletion is unconditional — no reference counting. If multiple products refere
 Prevents deletion if the referenced entity is still referenced by other entities. Throws `IllegalStateException` at deletion time:
 
 ```kotlin
-@ReactiveEntityRef(onDelete = CascadeAction.RESTRICT)
-val primarySupplier by aggregateRef<Supplier, Int> { supplierId }
+@Aggregate(onDelete = CascadeAction.RESTRICT)
+val primarySupplier by aggregate<Supplier, Int> { supplierId }
 ```
 
 Use `RESTRICT` to enforce referential integrity at the application level — protecting shared entities from accidental removal.
@@ -157,8 +217,8 @@ Use `RESTRICT` to enforce referential integrity at the application level — pro
 Takes no action on the referenced entity and leaves any active bubble-up subscription in place. Bubble-up cleanup becomes the caller's responsibility:
 
 ```kotlin
-@ReactiveEntityRef(onDelete = CascadeAction.NONE)
-val auditLog by aggregateRef<AuditLog, Long> { auditLogId }
+@Aggregate(onDelete = CascadeAction.NONE)
+val auditLog by aggregate<AuditLog, Long> { auditLogId }
 ```
 
 ---
@@ -183,7 +243,7 @@ When `ProductRepository()` is constructed:
 2. It provides the entity class (`Product`) to register against
 3. The repository is registered in the active `LirpContext`
 
-After registration, `aggregateRef` delegates on `Product` entities can be resolved against the `ProductRepository` — no manual wiring.
+After registration, `aggregate` delegates on `Product` entities can be resolved against the `ProductRepository` — no manual wiring.
 
 **Duplicate registration** for the same entity type throws `IllegalStateException` at construction time. Calling `close()` on the repository deregisters it, allowing a new instance to be created.
 
@@ -198,7 +258,7 @@ Repositories register themselves in a `LirpContext`. The default context (`LirpC
 val categoryRepo = CategoryRepository()
 val productRepo = ProductRepository()
 
-// aggregateRef resolution works because both repos are in the same context
+// aggregate resolution works because both repos are in the same context
 ```
 
 ### Test Isolation

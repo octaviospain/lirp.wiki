@@ -32,7 +32,7 @@ dependencies {
 
 **Requirements:** JVM 17+, Kotlin 2.3.10
 
-The KSP plugin enables `@LirpRepository` and `@ReactiveEntityRef` for zero-config repository registration and aggregate reference wiring.
+The KSP plugin enables `@LirpRepository` and `@Aggregate` for zero-config repository registration and aggregate reference wiring.
 
 ---
 
@@ -112,7 +112,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | Page | Contents |
 |------|----------|
 | [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
-| [DDD & Aggregates](DDD-and-Aggregates) | `@ReactiveEntityRef`, `aggregateRef()`, bubble-up, cascade, `@LirpRepository`, context scoping |
+| [DDD & Aggregates](DDD-and-Aggregates) | `@Aggregate`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
 | [SQL Persistence](SQL-Persistence) | `SqlRepository`, entity annotations, configuration, CRUD, dialect support |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |

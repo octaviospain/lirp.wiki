@@ -137,11 +137,11 @@ If your entity uses `@Aggregate`, access the reference via the generated getter 
 // OrderItem.kt — entity with a reference to a Product
 data class OrderItem(override val id: Long, val productId: Int) : ReactiveEntityBase<Long, OrderItem>() {
     @Aggregate(onDelete = CascadeAction.DETACH)
-    val product by aggregate<Product, Int> { productId }
+    val product by aggregate<Int, Product> { productId }
 
     override val uniqueId = "orderitem-$id"
     override fun clone() = copy()
-    fun getProductRef(): ReactiveEntityReference<Product, Int> = product
+    fun getProductRef(): ReactiveEntityReference<Int, Product> = product
 }
 
 @LirpRepository
@@ -161,7 +161,7 @@ var orderItemRepo = new OrderItemRepository("OrderItems");
 productRepo.create(1, "Widget");
 var item = orderItemRepo.create(10L, 1);
 
-ReactiveEntityReference<Product, Integer> ref = item.getProductRef();
+ReactiveEntityReference<Integer, Product> ref = item.getProductRef();
 Optional<Product> product = ref.resolve();
 
 if (product.isPresent()) {

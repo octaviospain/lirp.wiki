@@ -26,17 +26,17 @@ data class Product(override val id: Int, var name: String, val categoryId: Int, 
     var price: Double by reactiveProperty(initialPrice)
 
     @Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
-    val category by aggregate<Category, Int> { categoryId }
+    val category by aggregate<Int, Category> { categoryId }
 
     override val uniqueId = "product-$id"
     override fun clone() = Product(id, name, categoryId, price)
 }
 ```
 
-The `aggregate<Category, Int> { categoryId }` delegate:
-- Takes the referenced entity type (`Category`) and its ID type (`Int`)
+The `aggregate<Int, Category> { categoryId }` delegate:
+- Takes the key type (`Int`) and the referenced entity type (`Category`)
 - Takes a lambda that returns the current ID from the owning entity (`{ categoryId }`)
-- Implements the `ReactiveEntityReference<Category, Int>` interface
+- Implements the `ReactiveEntityReference<Int, Category>` interface
 
 The delegate is bound to the `Category` registry automatically when `Product` is added to its repository.
 
@@ -131,7 +131,7 @@ class Playlist(override val id: Long, val name: String, val trackIds: List<Int>)
 
     @Aggregate(onDelete = CascadeAction.CASCADE)
     @Transient
-    val tracks by aggregateList<Track, Int> { trackIds }
+    val tracks by aggregateList<Int, Track> { trackIds }
 
     override val uniqueId = "playlist-$id"
     override fun clone() = copy()
@@ -150,7 +150,7 @@ class Artist(override val id: Long, val name: String, val albumIds: Set<Int>) :
 
     @Aggregate(onDelete = CascadeAction.NONE)
     @Transient
-    val albums by aggregateSet<Album, Int> { albumIds }
+    val albums by aggregateSet<Int, Album> { albumIds }
 
     override val uniqueId = "artist-$id"
     override fun clone() = copy()
@@ -187,7 +187,7 @@ Cancels any active bubble-up subscription to the referenced entity. The referenc
 
 ```kotlin
 @Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
-val category by aggregate<Category, Int> { categoryId }
+val category by aggregate<Int, Category> { categoryId }
 ```
 
 ### CascadeAction.CASCADE
@@ -196,7 +196,7 @@ Removes the referenced entity from its own repository when the referencing entit
 
 ```kotlin
 @Aggregate(onDelete = CascadeAction.CASCADE)
-val thumbnail by aggregate<ProductImage, Int> { thumbnailId }
+val thumbnail by aggregate<Int, ProductImage> { thumbnailId }
 ```
 
 Deletion is unconditional — no reference counting. If multiple products reference the same image, each deletion will attempt to remove it independently.
@@ -207,7 +207,7 @@ Prevents deletion if the referenced entity is still referenced by other entities
 
 ```kotlin
 @Aggregate(onDelete = CascadeAction.RESTRICT)
-val primarySupplier by aggregate<Supplier, Int> { supplierId }
+val primarySupplier by aggregate<Int, Supplier> { supplierId }
 ```
 
 Use `RESTRICT` to enforce referential integrity at the application level — protecting shared entities from accidental removal.
@@ -218,7 +218,7 @@ Takes no action on the referenced entity and leaves any active bubble-up subscri
 
 ```kotlin
 @Aggregate(onDelete = CascadeAction.NONE)
-val auditLog by aggregate<AuditLog, Long> { auditLogId }
+val auditLog by aggregate<Long, AuditLog> { auditLogId }
 ```
 
 ---

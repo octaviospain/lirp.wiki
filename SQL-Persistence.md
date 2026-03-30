@@ -201,7 +201,6 @@ repo.close()
 | PostgreSQL | Supported | `org.postgresql:postgresql` |
 | MySQL | Supported | `com.mysql:mysql-connector-j` |
 | MariaDB | Supported | `org.mariadb.jdbc:mariadb-java-client` |
-| H2 (testing) | Supported | `com.h2database:h2` |
 | MS SQL Server | Planned | — |
 | Oracle | Planned | — |
 
@@ -232,7 +231,7 @@ val repo = SqlRepository(dataSource, MyEntityTableDef)
 
 ```kotlin
 // build.gradle
-runtimeOnly("org.mariadb.jdbc:mariadb-java-client:3.6.3")
+runtimeOnly("org.mariadb.jdbc:mariadb-java-client:3.5.7")
 ```
 
 ```kotlin

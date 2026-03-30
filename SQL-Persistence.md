@@ -199,10 +199,53 @@ repo.close()
 | Dialect | Status | JDBC Driver |
 |---------|--------|-------------|
 | PostgreSQL | Supported | `org.postgresql:postgresql` |
+| MySQL | Supported | `com.mysql:mysql-connector-j` |
+| MariaDB | Supported | `org.mariadb.jdbc:mariadb-java-client` |
 | H2 (testing) | Supported | `com.h2database:h2` |
-| MySQL | Planned | — |
 | MS SQL Server | Planned | — |
 | Oracle | Planned | — |
+
+### MySQL & MariaDB Configuration
+
+MySQL and MariaDB work out of the box with `SqlRepository` — Exposed auto-detects the dialect from the JDBC DataSource metadata. Add the appropriate driver dependency and configure HikariCP:
+
+**MySQL 8.0:**
+
+```kotlin
+// build.gradle
+runtimeOnly("com.mysql:mysql-connector-j:9.3.0")
+```
+
+```kotlin
+val dataSource = HikariDataSource(HikariConfig().apply {
+    jdbcUrl = "jdbc:mysql://localhost:3306/mydb?useSSL=false&allowPublicKeyRetrieval=true"
+    username = "root"
+    password = "secret"
+    maximumPoolSize = 10
+})
+val repo = SqlRepository(dataSource, MyEntityTableDef)
+```
+
+> `useSSL=false` and `allowPublicKeyRetrieval=true` are commonly needed for local development. In production, configure SSL appropriately.
+
+**MariaDB 11:**
+
+```kotlin
+// build.gradle
+runtimeOnly("org.mariadb.jdbc:mariadb-java-client:3.6.3")
+```
+
+```kotlin
+val dataSource = HikariDataSource(HikariConfig().apply {
+    jdbcUrl = "jdbc:mariadb://localhost:3306/mydb"
+    username = "root"
+    password = "secret"
+    maximumPoolSize = 10
+})
+val repo = SqlRepository(dataSource, MyEntityTableDef)
+```
+
+> MariaDB uses the `jdbc:mariadb://` URL scheme. Exposed detects `MariaDBDialect` automatically — distinct from `MysqlDialect`.
 
 ---
 

@@ -170,7 +170,7 @@ Entity-level mutation subscriptions also work — `PersistentRepositoryBase` aut
 
 ## Auto Table Creation
 
-On initialization, `SqlRepository` calls `SchemaUtils.createMissingTablesAndColumns()` — the table is created if it does not exist, and missing columns are added if the entity definition has evolved. This is idempotent.
+On initialization, `SqlRepository` calls `SchemaUtils.create(table)` — the table is created if it does not exist. This is idempotent (no-op if the table already exists).
 
 ---
 
@@ -188,12 +188,16 @@ repo.add(product)
 // ... use repository ...
 
 repo.close()
-// 1. Pending debounce/max-delay jobs cancelled
-// 2. Synchronous final flush — all pending ops written to DB (serialized with
+// 1. closed flag set — blocks new CRUD operations
+// 2. Pending debounce/max-delay jobs cancelled
+// 3. Synchronous final flush — all pending ops written to DB (serialized with
 //    any in-flight debounce flush via ReentrantLock)
-// 3. Entity mutation subscriptions cancelled
-// 4. If repository owns the DataSource (JDBC URL constructor), HikariCP pool shut down
+// 4. Entity mutation subscriptions cancelled
+// 5. Publisher closed, repository deregistered from LirpContext
+// 6. If repository owns the DataSource (JDBC URL constructor), HikariCP pool shut down
+//    (in a finally block — always executes even if flush fails)
 // After close(), all mutating operations throw IllegalStateException
+// If the final flush fails, close() propagates the exception after cleanup
 ```
 
 ---
@@ -326,6 +330,32 @@ enqueue()─┬─▶ debounceJob: delay(debounceMillis) → flush()
 - **Debounce window** (`debounceMillis`, default 100 ms): A sliding-window timer that resets on every enqueue. The flush fires only after the configured period of **inactivity** — meaning rapid mutations are batched into a single write.
 - **Max-delay cap** (`maxDelayMillis`, default 1000 ms): A one-shot timer launched on the first enqueue of each mutation window. It fires unconditionally after the configured interval, even if mutations are still arriving. This prevents starvation under continuous high-frequency mutations.
 
+**Scenario 1: Burst followed by inactivity (debounce fires)**
+
+```
+Timeline (debounce=100ms, maxDelay=1000ms):
+
+0ms      50ms     100ms    150ms    200ms    250ms
+│         │        │        │        │        │
+▼         ▼        ▼        ▼        ▼        ▼
+add(A)────┐
+          │
+add(B)────┤ 50ms — debounce resets
+          │
+          │  (no more ops)
+          │
+          │        ┌─── debounce fires (100ms of inactivity since last op at 50ms)
+          │        │
+          │        ▼
+          │  ┌──────────┐
+          │  │ flush()  │  maxDelay cancelled (not needed)
+          │  │ collapse │
+          │  │ write    │  Result: PendingBatchInsert(A, B)
+          │  └──────────┘
+```
+
+**Scenario 2: Continuous mutations (maxDelay fires)**
+
 ```
 Timeline (debounce=100ms, maxDelay=500ms):
 
@@ -392,6 +422,35 @@ Calling `close()` performs a **synchronous final flush**:
 5. The publisher is closed and the repository is deregistered from the `LirpContext`.
 
 If the final flush fails, `close()` still completes cleanup (steps 4-5) but **propagates the exception** to the caller, signaling potential data loss. This avoids silent failures where `close()` returns successfully despite the last write being dropped.
+
+### Thread Safety
+
+The write pipeline is designed for concurrent access from multiple threads:
+
+| Component | Mechanism | Guarantee |
+|-----------|-----------|-----------|
+| `entitiesById` | `ConcurrentHashMap` | Lock-free reads; atomic putIfAbsent/remove |
+| `pendingOps` queue | `ConcurrentLinkedQueue` | Lock-free enqueue/dequeue |
+| `flush()` | `ReentrantLock` (`flushLock`) | At most one flush at a time; close() serialized with debounce |
+| `dirty` flag | `AtomicBoolean` | CAS-based set/reset, no lost updates |
+| `closed` flag | `@Volatile` | Visibility across threads; set once in close() |
+| `debounceJob` / `maxDelayJob` | `@Volatile` references | Visibility across threads; null-check race on `maxDelayJob` is harmless (duplicate flush drains empty queue) |
+| `jsonFile` setter | Acquires `flushLock` | Serialized with debounce flushes; prevents overlapping file writes |
+
+**Concurrency model:** CRUD callers and mutation callbacks run on arbitrary threads. They update in-memory state synchronously and enqueue ops lock-free. The debounce coroutines run on `Dispatchers.IO` and acquire `flushLock` before draining the queue. This means reads are never blocked by writes, and writes are serialized to prevent queue corruption.
+
+### SqlRepository vs JsonFileRepository
+
+Both share `PersistentRepositoryBase`'s debounce pipeline, but they implement `writePending()` differently:
+
+| Aspect | SqlRepository | JsonFileRepository |
+|--------|---------------|-------------------|
+| Write strategy | Incremental: executes only the collapsed ops as SQL statements | Full rewrite: serializes entire `entitiesById` map to JSON |
+| Ops parameter | Used: each `PendingOp` maps to a SQL statement | Ignored: the ops triggered the flush, but the file is always rewritten from memory |
+| Transaction scope | Single Exposed `transaction {}` wrapping all ops | Single `File.writeText()` call |
+| Failure signal | Exception from Exposed propagates to `flush()` | `performSerialization()` returns the error; `writePending()` re-throws |
+| `jsonFile` setter | N/A | Acquires `flushLock` and serializes directly (outside the queue) |
+| `maxDelayMillis` | Default: 1000 ms | Derived from `serializationDelay` via `coerceAtLeast(1000L)` |
 
 ---
 

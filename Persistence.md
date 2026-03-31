@@ -30,11 +30,13 @@ VolatileRepository<K, R> (class, lirp-core)
 - **Entity mutation subscriptions:** Automatically subscribes to each entity's mutation events on `add()` and cancels the subscription on `remove()` or `close()`. Subclasses do not need to manage subscriptions themselves.
 - **Closed lifecycle guard:** All mutating operations (`add`, `remove`, `removeAll`, `clear`) throw `IllegalStateException` after the repository is closed.
 - **Dirty tracking:** An `AtomicBoolean dirty` flag is set to `true` on every mutation. After a successful persistence write, the flag is reset to `false`.
-- **`flush()` hook:** Called by the base class after each mutation (and by entity subscriptions on property changes). Subclasses implement this to trigger their specific storage mechanism.
+- **Debounced write pipeline:** Every CRUD operation and entity mutation enqueues a `PendingOp` into a `ConcurrentLinkedQueue`. A sliding-window debounce collapses the queue and calls `writePending()` on the subclass. The pipeline runs on `ReactiveScope.ioScope` (Dispatchers.IO) to avoid blocking event dispatching.
+- **Operation collapse:** Before each flush, the `collapse()` algorithm folds the raw queue into the minimal set of writes per entity ID — eliminating redundant inserts, updates, and deletes.
+- **Error retry:** On write failure, raw (pre-collapse) ops are re-enqueued in chronological order and a new debounce cycle retries.
 
-`JsonFileRepository` implements `flush()` to send a signal to its debounced serialization channel. `SqlRepository` performs a synchronous SQL UPDATE in the same hook.
+Subclasses implement `writePending(ops)` to execute the collapsed operation list against their backing store. `JsonFileRepository` rewrites the full JSON file from in-memory state. `SqlRepository` executes batch SQL in a single Exposed `transaction {}`.
 
-The `close()` in `PersistentRepositoryBase` cancels all entity subscriptions and then calls `super.close()`. Subclasses that need additional cleanup (such as flushing pending writes) should perform that cleanup before calling `super.close()`.
+The `close()` method cancels pending debounce timers, performs a synchronous final flush (serialized with any in-flight debounce flush via `ReentrantLock`), cancels all entity subscriptions, and deregisters from the `LirpContext`. If the final flush fails, cleanup still completes but the exception is propagated to the caller.
 
 ---
 

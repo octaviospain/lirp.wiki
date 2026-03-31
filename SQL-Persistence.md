@@ -208,39 +208,7 @@ repo.close()
 
 ### Architecture Overview
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                        PersistentRepositoryBase                    │
-│                                                                    │
-│  ┌──────────┐    ┌───────────────────┐    ┌───────────────────┐    │
-│  │  add()   │──▶│                   │    │                   │    │
-│  │ remove() │    │  ConcurrentLinked │    │   collapse(ops)   │    │
-│  │ clear()  │──▶│     Queue         │──▶│                   │    │
-│  │ mutation │    │                   │    │  Per-entity-ID    │    │
-│  │ callback │──▶│  PendingOp<K,R>   │    │  state reduction  │    │
-│  └──────────┘    └───────────────────┘    └────────┬──────────┘    │
-│       │                                            │               │
-│       │          ┌───────────────────┐             │               │
-│       │          │  Debounce Timer   │             ▼               │
-│       └────────▶│  (sliding window) │    ┌────────────────────┐   │
-│                  │                   │    │  writePending()    │   │
-│                  │  debounceMillis   │──▶│                    │   │
-│                  │  maxDelayMillis   │    │  (subclass impl)   │   │
-│                  └───────────────────┘    └────────┬───────────┘   │
-│                                                    │               │
-└────────────────────────────────────────────────────┼───────────────┘
-                                                     │
-                              ┌──────────────────────┼──────────────┐
-                              │                      │              │
-                              ▼                      ▼              │
-                   ┌──────────────────┐   ┌─────────────────────┐   │
-                   │ SqlRepository    │   │ JsonFileRepository  │   │
-                   │                  │   │                     │   │
-                   │ Single Exposed   │   │ Full-file rewrite   │   │
-                   │ transaction{}    │   │ via encodeToString  │   │
-                   │ with batch SQL   │   │                     │   │
-                   └──────────────────┘   └─────────────────────┘   │
-```
+![PersistentRepositoryBase Architecture](./images/persistent-repository-architecture.svg)
 
 ### Operation Queue
 
@@ -258,28 +226,7 @@ Every CRUD operation or entity mutation enqueues a `PendingOp` into a `Concurren
 
 Before each flush, the raw operation queue is **collapsed** into the minimal set of writes. The algorithm uses a `LinkedHashMap<K, CollapseEntry>` keyed by entity ID to fold operations:
 
-```
-┌───────────────────────────────────────────────────────────┐
-│                    Raw Queue (example)                    │
-│                                                           │
-│  Insert(A) → Update(A) → Insert(B) → Delete(B) → Update(A)│
-└──────────────────────┬────────────────────────────────────┘
-                       │ collapse()
-                       ▼
-┌──────────────────────────────────────────────────────────┐
-│              Accumulator (per-entity state)              │
-│                                                          │
-│  A: INSERT (latest state from final Update)              │
-│  B: (removed — Insert + Delete = no-op)                  │
-└──────────────────────┬───────────────────────────────────┘
-                       │ build result
-                       ▼
-┌──────────────────────────────────────────────────────────┐
-│              Collapsed Result                            │
-│                                                          │
-│  [ PendingInsert(A, latest) ]                            │
-└──────────────────────────────────────────────────────────┘
-```
+![Operation Collapse Algorithm](./images/operation-collapse.svg)
 
 #### Collapse Rules
 
@@ -299,17 +246,7 @@ Before each flush, the raw operation queue is **collapsed** into the minimal set
 
 `PendingClear` receives special treatment. When encountered, it wipes the accumulator entirely (all prior per-entity state is discarded). Operations that follow the clear build fresh state on top of it. A `hadClear` flag ensures the clear is always emitted in the result, even if post-clear operations follow:
 
-```
-Queue: [Insert(A), Clear, Insert(B), Update(B)]
-                     │
-        Clear wipes accumulator → A is gone
-        hadClear = true
-                     │
-        Insert(B) → B: INSERT
-        Update(B) → B: INSERT (latest state, since INSERT was staged)
-                     │
-Result: [PendingClear, PendingInsert(B-latest)]
-```
+![Clear Handling](./images/clear-handling.svg)
 
 #### Output Ordering
 
@@ -319,63 +256,18 @@ The collapsed result is always ordered: **Clear** (if any) → **Inserts** → *
 
 The flush is driven by two cooperating coroutines on `ReactiveScope.ioScope` (Dispatchers.IO):
 
-```
-enqueue()─┬─▶ debounceJob: delay(debounceMillis) → flush()
-          │     ↑ cancelled and relaunched on every enqueue (sliding window)
-          │
-          └─▶ maxDelayJob: delay(maxDelayMillis) → flush()
-                  launched once per mutation window (starvation guard)
-```
+![Debounce Timing](./images/debounce-timing.svg)
 
 - **Debounce window** (`debounceMillis`, default 100 ms): A sliding-window timer that resets on every enqueue. The flush fires only after the configured period of **inactivity** — meaning rapid mutations are batched into a single write.
 - **Max-delay cap** (`maxDelayMillis`, default 1000 ms): A one-shot timer launched on the first enqueue of each mutation window. It fires unconditionally after the configured interval, even if mutations are still arriving. This prevents starvation under continuous high-frequency mutations.
 
 **Scenario 1: Burst followed by inactivity (debounce fires)**
 
-```
-Timeline (debounce=100ms, maxDelay=1000ms):
-
-0ms      50ms     100ms    150ms    200ms    250ms
-│         │        │        │        │        │
-▼         ▼        ▼        ▼        ▼        ▼
-add(A)────┐
-          │
-add(B)────┤ 50ms — debounce resets
-          │
-          │  (no more ops)
-          │
-          │        ┌─── debounce fires (100ms of inactivity since last op at 50ms)
-          │        │
-          │        ▼
-          │  ┌──────────┐
-          │  │ flush()  │  maxDelay cancelled (not needed)
-          │  │ collapse │
-          │  │ write    │  Result: PendingBatchInsert(A, B)
-          │  └──────────┘
-```
+![Debounce Scenario: Burst](./images/debounce-scenario-burst.svg)
 
 **Scenario 2: Continuous mutations (maxDelay fires)**
 
-```
-Timeline (debounce=100ms, maxDelay=500ms):
-
-0ms     100ms    200ms    300ms    400ms    500ms
-│        │        │        │        │        │
-▼        ▼        ▼        ▼        ▼        ▼
-add(A)───┐
-         │ debounce resets
-add(B)───┤
-         │ debounce resets
-add(C)───┤
-         │ debounce resets                    ┌─── maxDelay fires
-mutate(A)┤                                    │    (500ms from first enqueue)
-         │ debounce resets                    ▼
-mutate(B)┤                              ┌──────────┐
-         │                              │ flush()  │
-         │  (no inactivity gap ≥100ms)  │ collapse │
-         │  (debounce never fires)      │ write    │
-         │                              └──────────┘
-```
+![Debounce Scenario: Continuous](./images/debounce-scenario-continuous.svg)
 
 ### Batch SQL
 
@@ -396,14 +288,7 @@ The primary key column is resolved once at construction time and cached, avoidin
 
 The entire collapsed list executes as an all-or-nothing transaction. A `ReentrantLock` (`flushLock`) serializes concurrent flush calls, ensuring `close()`'s final flush waits for any in-flight debounce flush to complete before draining the queue.
 
-```
-On writePending() failure:
-                                        
-  ┌────────────┐    ┌──────────────┐    ┌─────────────────┐
-  │ drain new  │──▶│ prepend old  │──▶│ schedule retry  │
-  │ arrivals   │    │ ops first    │    │ (if not closed) │
-  └────────────┘    └──────────────┘    └─────────────────┘
-```
+![Flush Error Recovery](./images/flush-error-recovery.svg)
 
 On failure:
 1. Any ops that arrived during the failed `writePending()` call are drained from the queue.
@@ -512,17 +397,7 @@ val repo = SqlRepository(dataSource, MyEntityTableDef)
 
 ## Architecture
 
-```
-SqlRepository<K, R>
-  extends PersistentRepositoryBase<K, R>
-    extends VolatileRepository<K, R>
-
-SqlTableDef<E>                    -- entity-row mapping (KSP-generated)
-  extends LirpTableDef<E>         -- persistence-agnostic descriptor (lirp-api)
-
-ExposedTableInterpreter           -- converts LirpTableDef -> Exposed Table
-ExposedTable                      -- wraps Table + column-by-name index
-```
+![SQL Architecture](./images/sql-architecture.svg)
 
 `SqlTableDef` adds `fromRow()` and `toParams()` to the persistence-agnostic `LirpTableDef` descriptor. These are generated by KSP when `lirp-sql` is on the classpath.
 

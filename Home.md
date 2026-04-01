@@ -72,6 +72,19 @@ class ProductRepository : VolatileRepository<Int, Product>("Products") {
 
 The `@LirpRepository` annotation (processed by the KSP plugin) registers `ProductRepository` in the default `LirpContext` at construction time — no manual registration needed.
 
+Inner class repositories and entities are supported. KSP generates accessor classes using the JVM binary name (`$`-separated), which matches the runtime `Class.forName` lookup:
+
+```kotlin
+class MusicLibrary {
+    @LirpRepository
+    class TrackRepository : VolatileRepository<Int, Track>()
+
+    data class Track(override val id: Int) : ReactiveEntityBase<Int, Track>() { ... }
+}
+```
+
+Anonymous and local class entities are handled safely — LIRP skips accessor discovery for them rather than throwing a `ClassNotFoundException`.
+
 ---
 
 ## Subscribing to Changes

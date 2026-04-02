@@ -40,6 +40,39 @@ The `close()` method cancels pending debounce timers, performs a synchronous fin
 
 ---
 
+## Delegation-Based Repositories
+
+Use Kotlin's `by` delegation when you need to wrap an existing `VolatileRepository` rather than extending it — for example, to add domain-specific behaviour while keeping the repository as a private field and exposing a narrower API.
+
+```kotlin
+class MyCustomRepo(
+    private val delegate: VolatileRepository<Int, MyEntity>
+) : Repository<Int, MyEntity> by delegate {
+
+    init {
+        RegistryBase.registerRepository(MyEntity::class.java, delegate)
+    }
+
+    fun create(id: Int, name: String): MyEntity =
+        MyEntity(id, name).also { add(it) }
+}
+```
+
+The `by delegate` clause routes all `Repository` method calls to the underlying `VolatileRepository`. The `init` block calls `RegistryBase.registerRepository()` to register the **delegate** into `LirpContext.default`.
+
+**Behaviour summary:**
+
+| Scenario | Result |
+|----------|--------|
+| `context.registryFor(MyEntity::class.java)` | Returns the `VolatileRepository` delegate, not the wrapper |
+| `delegate.close()` | Deregisters the repository from the context |
+| Same instance registered twice | Idempotent — no error thrown |
+| Different instance registered for the same entity class | `IllegalStateException` — one repository per entity class |
+
+This pattern is the recommended approach when composition is preferred over inheritance, or when the wrapper class must implement additional interfaces beyond `Repository`.
+
+---
+
 ## See Also
 
 - **[SQL Persistence](SQL-Persistence)** — Setup, configuration, annotations, CRUD, dialects

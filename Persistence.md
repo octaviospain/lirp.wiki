@@ -71,6 +71,38 @@ The `by delegate` clause routes all `Repository` method calls to the underlying 
 
 This pattern is the recommended approach when composition is preferred over inheritance, or when the wrapper class must implement additional interfaces beyond `Repository`.
 
+### Deregistration and Lifecycle
+
+Delegation-based repositories should implement `AutoCloseable` to cleanly deregister on shutdown. The `close()` method should call `RegistryBase.deregisterRepository()` to remove the context mapping, then `delegate.close()` to shut down the delegate:
+
+```kotlin
+class MyCustomRepo(
+    private val delegate: VolatileRepository<Int, MyEntity>
+) : Repository<Int, MyEntity> by delegate, AutoCloseable {
+
+    init {
+        RegistryBase.registerRepository(MyEntity::class.java, delegate)
+    }
+
+    fun create(id: Int, name: String): MyEntity =
+        MyEntity(id, name).also { add(it) }
+
+    override fun close() {
+        RegistryBase.deregisterRepository(MyEntity::class.java)
+        delegate.close()
+    }
+}
+```
+
+| Scenario | Result |
+|----------|--------|
+| `myRepo.close()` | Deregisters entity class, then closes delegate |
+| `deregisterRepository()` on unregistered class | No-op (idempotent) |
+| `deregisterRepository()` effect | Removes mapping only -- does not close repository |
+| After `close()`, new repo created | New instance can register for same entity class |
+
+> **Note:** `@LirpRepository`-annotated repositories handle this automatically -- their `RegistryBase.close()` already deregisters. The manual `AutoCloseable` pattern is only needed for delegation-based wrappers.
+
 ---
 
 ## See Also

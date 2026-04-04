@@ -118,7 +118,7 @@ val registry: Registry<*, Album>? = LirpContext.default.registryFor<Album>()
 **Java / Class-based overload:**
 
 ```java
-Registry<?, ?> registry = LirpContext.getDefault().registryFor(Album.class);
+Registry<?, ?> registry = LirpContext.Companion.getDefault().registryFor(Album.class);
 ```
 
 Only `registryFor()` is public. The `register()`, `deregister()`, and `registries()` methods remain internal — external modules can read the registry map but cannot modify it directly.

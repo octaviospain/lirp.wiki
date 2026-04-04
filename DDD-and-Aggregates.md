@@ -170,6 +170,37 @@ The `onDelete` parameter works the same as for single references. The **default 
 | RESTRICT | — | — | Blocks deletion if referenced |
 | NONE | — | default | No action |
 
+### mutableAggregateList and mutableAggregateSet
+
+Use these variants when the collection must support runtime `add`/`remove`/`clear` operations. Unlike the read-only delegates, mutable delegates own their backing ID store and can write changes back to the entity's serializable field via an optional `idSetter` lambda. After registry binding, any mutation also triggers a `MutationEvent` on the owning entity.
+
+```kotlin
+class Playlist(override val id: Long, val name: String, var trackIds: MutableList<Int> = mutableListOf()) :
+    ReactiveEntityBase<Long, Playlist>() {
+
+    @Aggregate(onDelete = CascadeAction.CASCADE)
+    @Transient
+    val tracks by mutableAggregateList<Int, Track>(
+        idProvider = { trackIds },
+        idSetter = { trackIds = it.toMutableList() }
+    )
+
+    override val uniqueId = "playlist-$id"
+    // Deep-copy required: without it, mutateAndPublish equality check always returns true
+    override fun clone() = Playlist(id, name, ArrayList(trackIds))
+}
+
+// Runtime mutations — ID is tracked, MutationEvent emitted
+playlist.tracks.add(newTrack)
+playlist.tracks.remove(oldTrack)
+```
+
+`mutableAggregateList` preserves order and allows duplicate IDs. `mutableAggregateSet` uses a `LinkedHashSet` (insertion-ordered, unique IDs).
+
+**idSetter requirement:** The `idSetter` is optional. If omitted, mutations update the in-memory delegate state but are NOT written back to the entity field. The entity will not serialize the runtime-mutated IDs. Always provide `idSetter` when persistence is required.
+
+**Deep-copy requirement:** Entities using mutable collection delegates MUST deep-copy the backing ID field in `clone()`. Without a deep copy, the `mutateAndPublish` before/after equality check always returns `true` and mutation events are silenced. Use `ArrayList(trackIds)` or `LinkedHashSet(albumIds)` in `clone()`.
+
 ### Limitations
 
 - **Bubble-up is not supported** for collection references. Only single `aggregate()` delegates support `bubbleUp = true`.

@@ -123,21 +123,6 @@ Registry<?, ?> registry = LirpContext.getDefault().registryFor(Album.class);
 
 Only `registryFor()` is public. The `register()`, `deregister()`, and `registries()` methods remain internal — external modules can read the registry map but cannot modify it directly.
 
-### KSP-Free Registration with entityClass
-
-External modules that do not apply the lirp-ksp processor can register repositories by passing the entity class to the `PersistentRepositoryBase` constructor. This bypasses the `Class.forName` KSP lookup and registers the repository immediately during construction:
-
-```kotlin
-class MyPersistentRepo : PersistentRepositoryBase<Int, MyEntity>(
-    name = "MyRepo",
-    entityClass = MyEntity::class.java
-) {
-    override fun writePending(ops: List<PendingOp<Int, MyEntity>>) { /* ... */ }
-}
-```
-
-The same duplicate-detection rule applies as for `@LirpRepository`: constructing a second repository for the same entity class throws `IllegalStateException`.
-
 ---
 
 ## See Also

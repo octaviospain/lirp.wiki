@@ -105,6 +105,41 @@ class MyCustomRepo(
 
 ---
 
+## Registry Lookup
+
+`LirpContext.registryFor()` is public API and is callable from any module, including external ones such as lirp-sql. It returns the `Registry` registered for a given entity class, or `null` if none is registered.
+
+**Kotlin (reified overload):**
+
+```kotlin
+val registry: Registry<*, Album>? = LirpContext.default.registryFor<Album>()
+```
+
+**Java / Class-based overload:**
+
+```java
+Registry<?, ?> registry = LirpContext.getDefault().registryFor(Album.class);
+```
+
+Only `registryFor()` is public. The `register()`, `deregister()`, and `registries()` methods remain internal — external modules can read the registry map but cannot modify it directly.
+
+### KSP-Free Registration with entityClass
+
+External modules that do not apply the lirp-ksp processor can register repositories by passing the entity class to the `PersistentRepositoryBase` constructor. This bypasses the `Class.forName` KSP lookup and registers the repository immediately during construction:
+
+```kotlin
+class MyPersistentRepo : PersistentRepositoryBase<Int, MyEntity>(
+    name = "MyRepo",
+    entityClass = MyEntity::class.java
+) {
+    override fun writePending(ops: List<PendingOp<Int, MyEntity>>) { /* ... */ }
+}
+```
+
+The same duplicate-detection rule applies as for `@LirpRepository`: constructing a second repository for the same entity class throws `IllegalStateException`.
+
+---
+
 ## See Also
 
 - **[SQL Persistence](SQL-Persistence)** — Setup, configuration, annotations, CRUD, dialects

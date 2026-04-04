@@ -204,7 +204,7 @@ playlist.tracks.remove(oldTrack)
 ### Limitations
 
 - **Bubble-up is not supported** for collection references. Only single `aggregate()` delegates support `bubbleUp = true`.
-- **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically.
+- **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically. KSP recognizes both immutable (`aggregateList`/`aggregateSet`) and mutable (`mutableAggregateList`/`mutableAggregateSet`) delegates — no hand-written accessor needed for either variant. All four cascade modes and `bubbleUp` rejection apply identically to both.
 
 ---
 

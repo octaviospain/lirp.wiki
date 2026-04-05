@@ -29,6 +29,7 @@ VolatileRepository<K, R> (class, lirp-core)
 
 - **Entity mutation subscriptions:** Automatically subscribes to each entity's mutation events on `add()` and cancels the subscription on `remove()` or `close()`. Subclasses do not need to manage subscriptions themselves.
 - **Closed lifecycle guard:** All mutating operations (`add`, `remove`, `removeAll`, `clear`) throw `IllegalStateException` after the repository is closed.
+- **Deferred loading:** The `loadOnInit` constructor parameter (default `true`) controls when entities are read from the backing store. When `false`, the repository is constructed without loading data; the caller must invoke `load()` explicitly before using any mutating operations. `isLoaded` reflects the current state. Calling `load()` twice throws `IllegalStateException`.
 - **Dirty tracking:** An `AtomicBoolean dirty` flag is set to `true` on every mutation. After a successful persistence write, the flag is reset to `false`.
 - **Debounced write pipeline:** Every CRUD operation and entity mutation enqueues a `PendingOp` into a `ConcurrentLinkedQueue`. A sliding-window debounce collapses the queue and calls `writePending()` on the subclass. The pipeline runs on `ReactiveScope.ioScope` (Dispatchers.IO) to avoid blocking event dispatching.
 - **Operation collapse:** Before each flush, the `collapse()` algorithm folds the raw queue into the minimal set of writes per entity ID — eliminating redundant inserts, updates, and deletes.

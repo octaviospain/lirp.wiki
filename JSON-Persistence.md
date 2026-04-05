@@ -191,6 +191,36 @@ The methods (`getReactiveString`, `getReactiveInt`, `getReactiveBoolean`) implem
 
 ---
 
+## Deferred Loading
+
+Both `JsonFileRepository` and `SqlRepository` support **deferred loading**: the repository is constructed (file validated / table created) without reading any data, and `load()` is called explicitly when the caller is ready.
+
+Pass `loadOnInit = false` to defer loading:
+
+```kotlin
+val repo = JsonFileRepository(file, serializer, loadOnInit = false)
+// repo.size() == 0; repo.isLoaded == false
+
+// ... set up serializer modules, coordinate with other repositories ...
+
+repo.load()  // entities loaded now
+// repo.isLoaded == true; mutating operations are now available
+```
+
+**Rules:**
+
+| Behaviour | Detail |
+|-----------|--------|
+| `load()` twice | Throws `IllegalStateException` |
+| `add()` / `remove()` before `load()` | Throws `IllegalStateException` |
+| Query methods before `load()` | Return empty results (safe) |
+| `isLoaded` | `false` before `load()`; `true` after |
+| `loadOnInit = true` (default) | Equivalent to the previous eager behaviour |
+
+The same `loadOnInit` / `load()` / `isLoaded` API applies to `SqlRepository` (from `lirp-sql`). For SQL repositories, the table is always created during construction regardless of `loadOnInit`.
+
+---
+
 ## Reactive Primitives
 
 `ReactiveString`, `ReactiveInt`, and `ReactiveBoolean` are wrapper types that make primitive values observable. They implement `ReactiveEntity`, so you can subscribe to value changes the same way you subscribe to domain entity mutations.

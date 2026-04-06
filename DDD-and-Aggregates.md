@@ -121,12 +121,12 @@ electronics.label = "Consumer Electronics"
 
 LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. All four implement `ReactiveEntityCollectionReference` and are resolved lazily via `resolveAll()`:
 
-| Delegate | Mutability | Ordering | Uniqueness | ID write-back |
-|----------|-----------|----------|------------|---------------|
-| `aggregateList` | read-only | ordered | allows duplicates | N/A |
-| `aggregateSet` | read-only | unordered | unique | N/A |
-| `mutableAggregateList` | mutable | ordered | allows duplicates | via `idSetter` |
-| `mutableAggregateSet` | mutable | insertion-ordered | unique | via `idSetter` |
+| Delegate | Mutability | Ordering | Uniqueness |
+|----------|-----------|----------|------------|
+| `aggregateList` | read-only | ordered | allows duplicates |
+| `aggregateSet` | read-only | unordered | unique |
+| `mutableAggregateList` | mutable | ordered | allows duplicates |
+| `mutableAggregateSet` | mutable | insertion-ordered | unique |
 
 ---
 
@@ -136,7 +136,7 @@ Use read-only delegates when the set of related IDs is fixed at entity construct
 
 #### aggregateList
 
-`aggregateList` returns a `List<E>` preserving the order and duplicates of the ID provider. The following is a complete runnable example including both the referenced entity, the aggregate root, and the repository:
+`aggregateList` returns a `List<E>` preserving the order and duplicates of the initial IDs. The following is a complete runnable example including both the referenced entity, the aggregate root, and the repository:
 
 ```kotlin
 data class Track(override val id: Int, val title: String) : ReactiveEntityBase<Int, Track>() {
@@ -154,7 +154,7 @@ class Playlist(override val id: Long, val name: String, val trackIds: List<Int>)
 
     @Aggregate(onDelete = CascadeAction.CASCADE)
     @Transient
-    val tracks by aggregateList<Int, Track> { trackIds }
+    val tracks by aggregateList<Int, Track>(trackIds)
 
     override val uniqueId = "playlist-$id"
     // copy() suffices for read-only delegates — no mutable backing field
@@ -199,7 +199,7 @@ class Artist(override val id: Long, val name: String, val albumIds: Set<Int>) :
 
     @Aggregate(onDelete = CascadeAction.NONE)
     @Transient
-    val albums by aggregateSet<Int, Album> { albumIds }
+    val albums by aggregateSet<Int, Album>(albumIds)
 
     override val uniqueId = "artist-$id"
     override fun clone() = Artist(id, name, albumIds)
@@ -227,11 +227,11 @@ val resolvedAlbums: Set<Album> = artist.albums.resolveAll()
 
 ### Mutable Delegates
 
-Use mutable delegates when the collection must support runtime `add`/`remove`/`clear` operations. Mutable delegates own their backing ID store (initialized from `idProvider()` at entity construction time). After registry binding, any mutation triggers a `MutationEvent` on the owning entity.
+Use mutable delegates when the collection must support runtime `add`/`remove`/`clear` operations. Mutable delegates own their backing ID store (initialized from `initialIds` at entity construction time). After registry binding, any mutation triggers a `MutationEvent` on the owning entity.
 
 #### mutableAggregateList
 
-`mutableAggregateList` preserves insertion order and allows duplicate IDs. The `idSetter` writes mutated IDs back to the entity's serializable field, keeping it in sync for JSON/SQL persistence:
+`mutableAggregateList` preserves insertion order and allows duplicate IDs. Pass the serializable ID field as `initialIds` — the delegate manages its own backing store from that point on. For persistence, read IDs back from `tracks.referenceIds` in your serializer:
 
 ```kotlin
 data class Track(override val id: Int, val title: String) : ReactiveEntityBase<Int, Track>() {
@@ -244,22 +244,25 @@ class TrackRepository : VolatileRepository<Int, Track>("Tracks") {
     fun create(id: Int, title: String) = Track(id, title).also { add(it) }
 }
 
-class Playlist(
+@Serializable
+data class Playlist(
     override val id: Long,
     val name: String,
-    var trackIds: MutableList<Int> = mutableListOf()
+    val trackIds: List<Int> = emptyList()
 ) : ReactiveEntityBase<Long, Playlist>() {
 
     @Aggregate(onDelete = CascadeAction.CASCADE)
-    @Transient
-    val tracks by mutableAggregateList<Int, Track>(
-        idProvider = { trackIds },
-        idSetter = { trackIds = it.toMutableList() }
-    )
+    val tracks by mutableAggregateList<Int, Track>(trackIds)
 
     override val uniqueId = "playlist-$id"
-    // Deep-copy required: without it, mutateAndPublish equality check always returns true
-    override fun clone() = Playlist(id, name, ArrayList(trackIds))
+    // Deep-copy referenceIds so mutateAndPublish detects changes correctly
+    override fun clone() = copy(trackIds = tracks.referenceIds.toList())
+
+    override fun equals(other: Any?): Boolean {
+        if (other !is Playlist) return false
+        return id == other.id && name == other.name && tracks.referenceIds == other.tracks.referenceIds
+    }
+    override fun hashCode() = 31 * (31 * id.hashCode() + name.hashCode()) + tracks.referenceIds.hashCode()
 }
 
 @LirpRepository
@@ -278,12 +281,12 @@ val playlist = playlistRepo.create(10L, "Favorites")
 
 // Subscribe to mutation events on the playlist
 playlist.subscribe { event ->
-    println("Playlist mutated: trackIds = ${(event.newEntity as Playlist).trackIds}")
+    println("Playlist mutated: referenceIds = ${(event.newEntity as Playlist).tracks.referenceIds}")
 }
 
-playlist.tracks.add(t1)       // prints: Playlist mutated: trackIds = [1]
-playlist.tracks.add(t2)       // prints: Playlist mutated: trackIds = [1, 2]
-playlist.tracks.remove(t1)    // prints: Playlist mutated: trackIds = [2]
+playlist.tracks.add(t1)       // prints: Playlist mutated: referenceIds = [1]
+playlist.tracks.add(t2)       // prints: Playlist mutated: referenceIds = [1, 2]
+playlist.tracks.remove(t1)    // prints: Playlist mutated: referenceIds = [2]
 
 val resolved: List<Track> = playlist.tracks.resolveAll()
 // resolved == [Track(2, "Karma Police")]
@@ -294,28 +297,30 @@ val resolved: List<Track> = playlist.tracks.resolveAll()
 `mutableAggregateSet` uses a `LinkedHashSet` — insertion-ordered, unique IDs:
 
 ```kotlin
-class Artist(
+@Serializable
+data class Artist(
     override val id: Long,
     val name: String,
-    var albumIds: MutableSet<Int> = mutableSetOf()
+    val albumIds: Set<Int> = emptySet()
 ) : ReactiveEntityBase<Long, Artist>() {
 
     @Aggregate(onDelete = CascadeAction.NONE)
-    @Transient
-    val albums by mutableAggregateSet<Int, Album>(
-        idProvider = { albumIds },
-        idSetter = { albumIds = LinkedHashSet(it) }
-    )
+    val albums by mutableAggregateSet<Int, Album>(albumIds)
 
     override val uniqueId = "artist-$id"
-    // LinkedHashSet deep-copy required for correct MutationEvent emission
-    override fun clone() = Artist(id, name, LinkedHashSet(albumIds))
+    override fun clone() = copy(albumIds = LinkedHashSet(albums.referenceIds))
+
+    override fun equals(other: Any?): Boolean {
+        if (other !is Artist) return false
+        return id == other.id && name == other.name && albums.referenceIds == other.albums.referenceIds
+    }
+    override fun hashCode() = 31 * (31 * id.hashCode() + name.hashCode()) + albums.referenceIds.hashCode()
 }
 ```
 
-> **Note:** `idSetter` is optional. If omitted, mutations update the in-memory backing store but are NOT written back to the entity field. Serialization will not reflect runtime changes — always provide `idSetter` when persistence is required.
+> **Note:** Entities using mutable collection delegates MUST override `equals`/`hashCode()` to compare `referenceIds`, and MUST deep-copy `referenceIds` in `clone()`. Without this, the `mutateAndPublish` before/after equality check always returns `true`, silencing all mutation events.
 
-> **Note:** Entities using mutable collection delegates MUST deep-copy the backing ID field in `clone()`. Without a deep copy, the `mutateAndPublish` before/after equality check always returns `true` (the old and new entity share the same collection reference), silencing all mutation events. Use `ArrayList(trackIds)` for lists and `LinkedHashSet(albumIds)` for sets.
+> **Note:** The delegate's `referenceIds` property is the live source of truth after mutations. For JSON or SQL persistence, read from `tracks.referenceIds` in your serializer or `toParams` method — not from the constructor field (which is only populated at construction time).
 
 ---
 
@@ -327,7 +332,7 @@ All four delegate types (including mutable ones) support bulk operations that up
 - `removeAll(collection)` — removes all matching entities; emits exactly one `MutationEvent`
 - `retainAll(collection)` — keeps only entities present in the provided collection; emits exactly one `MutationEvent`
 
-The backing ID store is updated atomically, and `idSetter` is called once with the complete new state:
+The backing ID store is updated atomically:
 
 ```kotlin
 val newTracks = listOf(t1, t2, t3)

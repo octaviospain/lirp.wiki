@@ -15,12 +15,11 @@ lirp provides in-memory and JSON file-backed repository implementations in `lirp
 - Annotate with `@LirpRepository` for automatic registration via KSP
 
 ```kotlin
-// KSP generates Product_LirpSerializer and Product_LirpClone automatically
 class Product(override val id: Int, val name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
     var price: Double by reactiveProperty(initialPrice)
 
     override val uniqueId = "product-$id"
-    override fun clone() = Product_LirpClone.clone(this)
+    override fun clone() = Product(id, name, price)
 }
 
 @LirpRepository
@@ -61,13 +60,13 @@ On construction, `JsonFileRepository` reads the JSON file and populates the in-m
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
-// KSP generates Product_LirpSerializer; use it to build the map serializer
-val MapIntProductSerializer = MapSerializer(Int.serializer(), Product_LirpSerializer())
+// Build the serializer from a sample instance using lirpSerializer
+val productSerializer = lirpSerializer(Product(0, ""))
 
 @LirpRepository
 class ProductJsonFileRepository(file: File) : JsonFileRepository<Int, Product>(
     file = file,
-    mapSerializer = MapIntProductSerializer
+    mapSerializer = MapSerializer(Int.serializer(), productSerializer)
 ) {
     fun create(id: Int, name: String): Product {
         val product = Product(id, name)
@@ -125,61 +124,77 @@ val repo = ProductJsonFileRepository(
 
 ---
 
-## KSP-Generated Serializers
+## Framework Serializer
 
-For entities that extend `ReactiveEntityBase` without `@Serializable`, the `lirp-ksp` processor automatically generates `{ClassName}_LirpSerializer` at compile time. No annotation is required on the entity class:
+`LirpEntitySerializer` is a runtime `KSerializer` that serializes entities by introspecting their LIRP delegate registry. Entities using `reactiveProperty()` and aggregate collection delegates can be serialized to JSON without `@Serializable` or any KSP-generated code.
+
+### How it works
+
+`LirpEntitySerializer` is constructed from a sample entity instance via the `lirpSerializer()` factory function. At construction time it:
+
+1. Scans the entity's `primaryConstructor` parameters to build the set of constructor fields
+2. Calls `delegateRegistry` to discover all LIRP delegate properties via kotlin-reflect
+3. Builds a `SerialDescriptor` with constructor parameters first, then delegate properties in declaration order
+
+During serialization, constructor param values are read from their corresponding member properties. Reactive property values are encoded by their declared type. Aggregate collection delegate backing IDs are encoded as a JSON array under the delegate's property name (e.g. `"tracks": [1, 2, 3]`).
+
+During deserialization, the constructor is called with the decoded param values (using `callBy` so optional params fall back to their defaults). Reactive property values are written back to their delegates. Aggregate collection IDs are restored via `setBackingIds()`, all inside `withEventsDisabledForClone` to suppress event emission.
+
+### Usage
 
 ```kotlin
-class Product(override val id: Int) : ReactiveEntityBase<Int, Product>() {
-    var name: String by reactiveProperty("untitled")
-    var price: Double by reactiveProperty(0.0)
-    override val uniqueId get() = "$id"
-    override fun clone() = Product_LirpClone.clone(this)
+class MyEntity(override val id: Int) : ReactiveEntityBase<Int, MyEntity>() {
+    var name by reactiveProperty("default")
+    val items by mutableAggregateList<Int, Track>()
+
+    override val uniqueId get() = id.toString()
+    override fun clone() = MyEntity(id).also {
+        it.withEventsDisabledForClone { it.name = name }
+    }
 }
-```
 
-Use the generated serializer to construct a `JsonFileRepository`:
+// Build the serializer from a sample instance
+val serializer = lirpSerializer(MyEntity(0))
 
-```kotlin
-val repo = JsonFileRepository<Int, Product>(
-    file = File("products.json"),
-    serializer = Product_LirpSerializer()
+// Use with MapSerializer for JsonFileRepository
+val repo = JsonFileRepository(
+    file = File("entities.json"),
+    mapSerializer = MapSerializer(Int.serializer(), serializer)
 )
 ```
 
-### What is generated
+### JSON field ordering
 
-| Artifact | Purpose |
-|----------|---------|
-| `{ClassName}_LirpSerializer` | `KSerializer<E>` covering constructor params, reactive properties, and aggregate collection IDs |
-| `{ClassName}_LirpClone` | Object implementing `LirpCloneHelper<E>` that deep-copies all state without triggering mutation events |
+The JSON object produced by `LirpEntitySerializer` follows this order:
 
-### Field ordering in the serializer descriptor
+1. Constructor parameters (non-delegate, in declaration order)
+2. Delegate properties (reactive properties and aggregate collection IDs, in declaration order)
 
-1. Constructor parameters (`val`/`var`, public or protected, non-collection)
-2. Reactive properties (`by reactiveProperty(...)`)
-3. Aggregate collection delegates (`by aggregateList(...)` / `by aggregateSet(...)`)
+Example for `MyEntity(id = 1, name = "Alice", items = [10, 20])`:
 
-Aggregate collection IDs are serialized as `List<K>` or `Set<K>` via the delegate's `referenceIds`, not as raw constructor params. This ensures the backing ID collection is always round-tripped through the delegate, keeping reactive state consistent.
+```json
+{"id": 1, "name": "Alice", "items": [10, 20]}
+```
 
-### Entities skipped by the processor
+### When to use `@Serializable` vs `LirpEntitySerializer`
 
-The processor does **not** generate artifacts for:
+| Scenario | Recommended approach |
+|----------|---------------------|
+| New entity using `reactiveProperty()` and/or mutable aggregate delegates | `lirpSerializer()` |
+| Existing entity already annotated with `@Serializable` | Keep `@Serializable` — unchanged |
+| Entity needing custom serialization logic (type discriminators, rename fields) | `@Serializable` with custom serializer |
+| Polymorphic hierarchy | `@Serializable` + `SerializersModule` + `TransEntityPolymorphicSerializer` |
 
-- Classes annotated with `@Serializable` (use their existing serializer)
-- `abstract` classes or interfaces
-- `internal` or `private` classes (generated public code cannot reference them)
-- Classes with init-only constructor params that have no matching aggregate delegate (e.g. `ReactivePrimitiveWrapper` subclasses)
+`LirpEntitySerializer` does not affect `@Serializable` entities — they continue to use their plugin-generated serializer unchanged.
 
-### Migration from hand-rolled `@Serializable`
+### Migration from `@Serializable` to `LirpEntitySerializer`
 
-Entities that previously used `@Serializable` with a companion-object serializer can migrate by:
+To migrate an existing `@Serializable` entity to delegate-based serialization:
 
-1. Removing `@Serializable` from the class and any backing-field hacks
-2. Implementing `clone()` using the generated `_LirpClone`: `override fun clone() = MyEntity_LirpClone.clone(this)`
-3. Replacing `MyEntity.serializer()` call sites with `MyEntity_LirpSerializer()`
-
-Old-style `@Serializable` entities continue to work unchanged — the processor detects the annotation and skips them.
+1. Remove `@Serializable` and any backing-field workarounds (e.g. `private var _name`)
+2. Replace `@Transient override var name by reactiveProperty({ _name }, { _name = it })` with `var name by reactiveProperty("default")`
+3. Update `clone()` to copy delegate values via `withEventsDisabledForClone`
+4. Replace `MyEntity.serializer()` call sites with `lirpSerializer(MyEntity(defaultArgs))`
 
 ---
 

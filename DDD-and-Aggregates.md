@@ -119,14 +119,14 @@ electronics.label = "Consumer Electronics"
 
 ## Collection References
 
-LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. All four implement `ReactiveEntityCollectionReference` and are resolved lazily via `resolveAll()`:
+LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. Each factory returns a standard Kotlin stdlib collection type that also implements `AggregateCollectionRef` internally, giving access to the underlying reference IDs when needed:
 
-| Delegate | Mutability | Ordering | Uniqueness |
-|----------|-----------|----------|------------|
-| `aggregateList` | read-only | ordered | allows duplicates |
-| `aggregateSet` | read-only | unordered | unique |
-| `mutableAggregateList` | mutable | ordered | allows duplicates |
-| `mutableAggregateSet` | mutable | insertion-ordered | unique |
+| Delegate | Return type | Mutability | Ordering | Uniqueness |
+|----------|------------|-----------|----------|------------|
+| `aggregateList` | `List<E>` | read-only | ordered | allows duplicates |
+| `aggregateSet` | `Set<E>` | read-only | unordered | unique |
+| `mutableAggregateList` | `MutableList<E>` | mutable | ordered | allows duplicates |
+| `mutableAggregateSet` | `MutableSet<E>` | mutable | insertion-ordered | unique |
 
 ---
 
@@ -136,7 +136,7 @@ Use read-only delegates when the set of related IDs is fixed at entity construct
 
 #### aggregateList
 
-`aggregateList` returns a `List<E>` preserving the order and duplicates of the initial IDs. The following is a complete runnable example including both the referenced entity, the aggregate root, and the repository:
+`aggregateList` returns a `List<E>` preserving the order and duplicates of the initial IDs. The full standard `List` API is available — including indexed access (`tracks[0]`), iteration, and bulk queries. Resolution happens on every element access directly from the bound registry. The following is a complete runnable example:
 
 ```kotlin
 data class Track(override val id: Int, val title: String) : ReactiveEntityBase<Int, Track>() {
@@ -175,8 +175,13 @@ val t2 = trackRepo.create(2, "Karma Police")
 
 val playlist = playlistRepo.create(10L, "Favorites", listOf(1, 2))
 
-val resolvedTracks: List<Track> = playlist.tracks.resolveAll()
-// resolvedTracks == [Track(1, "Paranoid Android"), Track(2, "Karma Police")]
+// Standard List<Track> — indexed access, for-loops, all collection operations
+val firstTrack: Track = playlist.tracks[0]       // resolves from registry on demand
+val allTracks: List<Track> = playlist.tracks.toList()
+
+// Reference IDs accessible via cast (for serialization or debugging)
+val ids = (playlist.tracks as AggregateCollectionRef<*, *>).referenceIds
+// ids == [1, 2]
 ```
 
 #### aggregateSet
@@ -218,7 +223,9 @@ albumRepo.create(1, "OK Computer")
 albumRepo.create(2, "Kid A")
 
 val artist = artistRepo.create(100L, "Radiohead", setOf(1, 2))
-val resolvedAlbums: Set<Album> = artist.albums.resolveAll()
+// Standard Set<Album> — iteration, size, contains, all collection operations
+val resolvedAlbums: Set<Album> = artist.albums.toSet()
+val albumCount: Int = artist.albums.size
 ```
 
 > **Note:** For read-only delegates, `copy()` or a shallow copy in `clone()` is sufficient — there is no mutable backing field that could cause the `mutateAndPublish` equality check to fail.
@@ -231,7 +238,7 @@ Use mutable delegates when the collection must support runtime `add`/`remove`/`c
 
 #### mutableAggregateList
 
-`mutableAggregateList` preserves insertion order and allows duplicate IDs. Pass the serializable ID field as `initialIds` — the delegate manages its own backing store from that point on. For persistence, read IDs back from `tracks.referenceIds` in your serializer:
+`mutableAggregateList` returns a `MutableList<E>` preserving insertion order and allowing duplicate IDs. The full standard `MutableList` API is available — including indexed access, `set`, `add(index, element)`, `removeAt`, `subList`, and `listIterator`. Every mutation emits exactly one `MutationEvent` on the owning entity. Pass the serializable ID field as `initialIds` — the delegate manages its own backing store from that point on. For persistence, read IDs back via the `AggregateCollectionRef` cast:
 
 ```kotlin
 data class Track(override val id: Int, val title: String) : ReactiveEntityBase<Int, Track>() {
@@ -281,15 +288,24 @@ val playlist = playlistRepo.create(10L, "Favorites")
 
 // Subscribe to mutation events on the playlist
 playlist.subscribe { event ->
-    println("Playlist mutated: referenceIds = ${(event.newEntity as Playlist).tracks.referenceIds}")
+    val ids = (event.newEntity.tracks as AggregateCollectionRef<*, *>).referenceIds
+    println("Playlist mutated: referenceIds = $ids")
 }
 
-playlist.tracks.add(t1)       // prints: Playlist mutated: referenceIds = [1]
-playlist.tracks.add(t2)       // prints: Playlist mutated: referenceIds = [1, 2]
-playlist.tracks.remove(t1)    // prints: Playlist mutated: referenceIds = [2]
+playlist.tracks.add(t1)             // prints: Playlist mutated: referenceIds = [1]
+playlist.tracks.add(t2)             // prints: Playlist mutated: referenceIds = [1, 2]
+playlist.tracks.remove(t1)          // prints: Playlist mutated: referenceIds = [2]
 
-val resolved: List<Track> = playlist.tracks.resolveAll()
-// resolved == [Track(2, "Karma Police")]
+// Standard MutableList<Track> operations — all emit exactly one MutationEvent
+playlist.tracks.add(t3)             // add at end
+playlist.tracks[0]                  // indexed access — resolves from registry on demand
+playlist.tracks[0] = t1             // replace at index — MutationEvent emitted
+playlist.tracks.removeAt(0)         // remove by position — MutationEvent emitted
+playlist.tracks.add(1, t2)          // insert at position — MutationEvent emitted
+
+// Reference IDs for persistence
+val ids = (playlist.tracks as AggregateCollectionRef<*, *>).referenceIds
+// ids == current backing ID list
 ```
 
 #### mutableAggregateSet
@@ -320,7 +336,7 @@ data class Artist(
 
 > **Note:** Entities using mutable collection delegates MUST override `equals`/`hashCode()` to compare `referenceIds`, and MUST deep-copy `referenceIds` in `clone()`. Without this, the `mutateAndPublish` before/after equality check always returns `true`, silencing all mutation events.
 
-> **Note:** The delegate's `referenceIds` property is the live source of truth after mutations. For JSON or SQL persistence, read from `tracks.referenceIds` in your serializer or `toParams` method — not from the constructor field (which is only populated at construction time).
+> **Note:** The reference IDs are accessible via cast: `(tracks as AggregateCollectionRef<*, *>).referenceIds`. This is the live source of truth after mutations. For JSON or SQL persistence, read from this cast expression in your serializer or `toParams` method — not from the constructor field (which is only populated at construction time).
 
 ---
 
@@ -343,7 +359,7 @@ playlist.subscribe { eventCount++ }
 playlist.tracks.addAll(newTracks)  // eventCount == 1, not 3
 
 println("Events received: $eventCount")   // prints: Events received: 1
-println("Tracks: ${playlist.tracks.resolveAll().map { it.title }}")
+println("Tracks: ${playlist.tracks.map { it.title }}")
 ```
 
 ---

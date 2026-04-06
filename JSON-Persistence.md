@@ -15,12 +15,12 @@ lirp provides in-memory and JSON file-backed repository implementations in `lirp
 - Annotate with `@LirpRepository` for automatic registration via KSP
 
 ```kotlin
-@Serializable
-data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
+// KSP generates Product_LirpSerializer and Product_LirpClone automatically
+class Product(override val id: Int, val name: String, initialPrice: Double = 0.0) : ReactiveEntityBase<Int, Product>() {
     var price: Double by reactiveProperty(initialPrice)
 
     override val uniqueId = "product-$id"
-    override fun clone() = Product(id, name, price)
+    override fun clone() = Product_LirpClone.clone(this)
 }
 
 @LirpRepository
@@ -58,12 +58,11 @@ On construction, `JsonFileRepository` reads the JSON file and populates the in-m
 **Subclassing pattern:**
 
 ```kotlin
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
-// The map serializer tells kotlinx.serialization how to encode Map<Int, Product>
-val MapIntProductSerializer = MapSerializer(Int.serializer(), Product.serializer())
+// KSP generates Product_LirpSerializer; use it to build the map serializer
+val MapIntProductSerializer = MapSerializer(Int.serializer(), Product_LirpSerializer())
 
 @LirpRepository
 class ProductJsonFileRepository(file: File) : JsonFileRepository<Int, Product>(
@@ -123,6 +122,64 @@ val repo = ProductJsonFileRepository(
 ```
 
 **Important:** `close()` is fire-and-forget. Any pending dirty state is flushed asynchronously. Do not rely on the write having completed by the time `close()` returns.
+
+---
+
+## KSP-Generated Serializers
+
+For entities that extend `ReactiveEntityBase` without `@Serializable`, the `lirp-ksp` processor automatically generates `{ClassName}_LirpSerializer` at compile time. No annotation is required on the entity class:
+
+```kotlin
+class Product(override val id: Int) : ReactiveEntityBase<Int, Product>() {
+    var name: String by reactiveProperty("untitled")
+    var price: Double by reactiveProperty(0.0)
+    override val uniqueId get() = "$id"
+    override fun clone() = Product_LirpClone.clone(this)
+}
+```
+
+Use the generated serializer to construct a `JsonFileRepository`:
+
+```kotlin
+val repo = JsonFileRepository<Int, Product>(
+    file = File("products.json"),
+    serializer = Product_LirpSerializer()
+)
+```
+
+### What is generated
+
+| Artifact | Purpose |
+|----------|---------|
+| `{ClassName}_LirpSerializer` | `KSerializer<E>` covering constructor params, reactive properties, and aggregate collection IDs |
+| `{ClassName}_LirpClone` | Object implementing `LirpCloneHelper<E>` that deep-copies all state without triggering mutation events |
+
+### Field ordering in the serializer descriptor
+
+1. Constructor parameters (`val`/`var`, public or protected, non-collection)
+2. Reactive properties (`by reactiveProperty(...)`)
+3. Aggregate collection delegates (`by aggregateList(...)` / `by aggregateSet(...)`)
+
+Aggregate collection IDs are serialized as `List<K>` or `Set<K>` via the delegate's `referenceIds`, not as raw constructor params. This ensures the backing ID collection is always round-tripped through the delegate, keeping reactive state consistent.
+
+### Entities skipped by the processor
+
+The processor does **not** generate artifacts for:
+
+- Classes annotated with `@Serializable` (use their existing serializer)
+- `abstract` classes or interfaces
+- `internal` or `private` classes (generated public code cannot reference them)
+- Classes with init-only constructor params that have no matching aggregate delegate (e.g. `ReactivePrimitiveWrapper` subclasses)
+
+### Migration from hand-rolled `@Serializable`
+
+Entities that previously used `@Serializable` with a companion-object serializer can migrate by:
+
+1. Removing `@Serializable` from the class and any backing-field hacks
+2. Implementing `clone()` using the generated `_LirpClone`: `override fun clone() = MyEntity_LirpClone.clone(this)`
+3. Replacing `MyEntity.serializer()` call sites with `MyEntity_LirpSerializer()`
+
+Old-style `@Serializable` entities continue to work unchanged — the processor detects the annotation and skips them.
 
 ---
 

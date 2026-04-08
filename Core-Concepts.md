@@ -227,6 +227,96 @@ Use `close()` when an entity is being discarded to ensure timely resource cleanu
 
 ---
 
+## Collection Change Events
+
+When an entity holds a `mutableAggregateList` or `mutableAggregateSet` delegate, mutations on that collection emit a specialized event rather than a plain `ReactiveMutationEvent`. The owning entity emits an `AggregateMutationEvent` whose `childEvent` is a `CollectionChangeEvent<E>`, carrying a precise diff of what was added and removed.
+
+### CollectionChangeEvent.Type
+
+| Type | Code | Trigger | `added` | `removed` |
+|------|------|---------|---------|-----------|
+| `ADD` | 401 | `add(e)` / `addAll(es)` | added elements | empty |
+| `REMOVE` | 402 | `remove(e)` / `removeAll(es)` | empty | removed elements |
+| `REPLACE` | 403 | `set(index, e)` | `[newElement]` | `[oldElement]` |
+| `CLEAR` | 404 | `clear()` | empty | all prior elements |
+
+Event type codes are in the 400 range, separate from `CrudEvent` codes (100–900) and `MutationEvent.Type.MUTATE` (301).
+
+### Diff Payload
+
+Each `CollectionChangeEvent` carries:
+
+- `added: List<E>` — elements inserted in this operation (empty for REMOVE and CLEAR)
+- `removed: List<E>` — elements removed in this operation (empty for ADD)
+
+### Bulk Operation Guarantees
+
+- `addAll(collection)` and `removeAll(collection)` each emit exactly one `CollectionChangeEvent`, not one per element
+- `clear()` on an already-empty collection emits no event
+
+### How Events Are Wrapped
+
+`CollectionChangeEvent` is always wrapped inside an `AggregateMutationEvent`, where `refName` identifies the collection property that changed:
+
+```kotlin
+playlist.subscribe { event ->
+    when (event) {
+        is AggregateMutationEvent -> when (val child = event.childEvent) {
+            is CollectionChangeEvent<*> -> println("Collection '${event.refName}' changed: +${child.added.size} -${child.removed.size}")
+            is MutationEvent<*, *> -> println("Child '${event.refName}' property mutated")
+        }
+        else -> println("Direct mutation on playlist")
+    }
+}
+```
+
+### 3-Tier Subscription API
+
+LIRP provides a layered API for subscribing to entity events:
+
+| Extension | Receives |
+|-----------|---------|
+| `subscribe {}` | All events: property mutations, collection changes, bubble-up |
+| `subscribeToMutations {}` | `ReactiveMutationEvent` only — direct property mutations, excludes `AggregateMutationEvent` |
+| `subscribeToCollectionChanges(refName?) {}` | `CollectionChangeEvent` only — optionally filtered by collection property name |
+
+```kotlin
+// All events
+entity.subscribe { event -> ... }
+
+// Property mutations only
+entity.subscribeToMutations { event ->
+    println("${event.oldEntity} -> ${event.newEntity}")
+}
+
+// All collection changes
+entity.subscribeToCollectionChanges { event ->
+    println("Type: ${event.type}, Added: ${event.added}, Removed: ${event.removed}")
+}
+
+// Specific collection only
+entity.subscribeToCollectionChanges("tracks") { event ->
+    println("Tracks changed: +${event.added.size} -${event.removed.size}")
+}
+```
+
+### Migration Note
+
+`AggregateMutationEvent.childEvent` was widened from `MutationEvent<*, *>` to `LirpEvent<*>` to accommodate `CollectionChangeEvent` (which is not a `MutationEvent`). Subscribers that previously cast `childEvent` to `MutationEvent<*, *>` must now use an `is` check:
+
+```kotlin
+// Before (breaks compilation after widening):
+val mutationChild = event.childEvent as MutationEvent<*, *>
+
+// After:
+when (val child = event.childEvent) {
+    is MutationEvent<*, *> -> { /* property-level bubble-up */ }
+    is CollectionChangeEvent<*> -> { /* collection diff */ }
+}
+```
+
+---
+
 ## Next Steps
 
 - Observe related entities across an aggregate boundary: [DDD & Aggregates](DDD-and-Aggregates)

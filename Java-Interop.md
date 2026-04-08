@@ -264,6 +264,54 @@ try (var repo = new ProductRepository()) {
 
 ---
 
+## Subscription Extension Functions
+
+The extension functions `subscribeToCollectionChanges` and `subscribeToMutations` are Kotlin extensions on `ReactiveEntity`. From Java they are callable as static methods on `CollectionChangeEventExtensionsKt`:
+
+```java
+import net.transgressoft.lirp.entity.CollectionChangeEventExtensionsKt;
+import net.transgressoft.lirp.event.CollectionChangeEvent;
+import net.transgressoft.lirp.event.ReactiveMutationEvent;
+import java.util.function.Consumer;
+```
+
+### subscribeToCollectionChanges
+
+Filters the entity's event stream to `CollectionChangeEvent` diffs. Pass `null` for all collections, or a collection property name to filter to one collection:
+
+```java
+// Subscribe to all collection changes
+CollectionChangeEventExtensionsKt.subscribeToCollectionChanges(entity, null,
+    (Consumer<CollectionChangeEvent<?>>) event -> {
+        System.out.println("Type: " + event.getType());
+        System.out.println("Added: " + event.getAdded());
+        System.out.println("Removed: " + event.getRemoved());
+    });
+
+// Subscribe to changes on a specific collection
+CollectionChangeEventExtensionsKt.subscribeToCollectionChanges(entity, "tracks",
+    (Consumer<CollectionChangeEvent<?>>) event -> {
+        System.out.println("Tracks changed: +" + event.getAdded().size()
+            + " -" + event.getRemoved().size());
+    });
+```
+
+### subscribeToMutations
+
+Filters the entity's event stream to `ReactiveMutationEvent` instances only, excluding `AggregateMutationEvent` (collection changes and bubble-up events):
+
+```java
+CollectionChangeEventExtensionsKt.subscribeToMutations(entity,
+    (Consumer<ReactiveMutationEvent<Integer, MyEntity>>) event -> {
+        System.out.println("Old: " + event.getOldEntity());
+        System.out.println("New: " + event.getNewEntity());
+    });
+```
+
+Both methods return a `LirpEventSubscription` handle with a `cancel()` method to stop receiving events.
+
+---
+
 ## Key Differences from Kotlin
 
 | Concern | Kotlin | Java |

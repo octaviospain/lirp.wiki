@@ -109,3 +109,90 @@ The `FxObservableCollectionProxy` interface (defined in `lirp-core`) enables `Re
 3. Binds the registry and injects the collection emission callback.
 
 This means fx proxies participate fully in lirp's aggregate lifecycle: cascade actions, registry binding, and collection change events all work identically to non-fx mutable delegates.
+
+## Scalar Property Delegates
+
+`lirp-fx` provides scalar property delegates that bridge individual lirp reactive properties with JavaFX property types. Unlike collection delegates, scalar delegates do not require `@Aggregate` and wrap standard JavaFX `Simple*Property` classes.
+
+### Available Factory Functions
+
+| Factory | Return Type | JavaFX Base |
+|---------|-------------|-------------|
+| `fxString(initialValue, dispatchToFxThread)` | `LirpStringProperty` | `SimpleStringProperty` |
+| `fxInteger(initialValue, dispatchToFxThread)` | `LirpIntegerProperty` | `SimpleIntegerProperty` |
+| `fxDouble(initialValue, dispatchToFxThread)` | `LirpDoubleProperty` | `SimpleDoubleProperty` |
+| `fxFloat(initialValue, dispatchToFxThread)` | `LirpFloatProperty` | `SimpleFloatProperty` |
+| `fxLong(initialValue, dispatchToFxThread)` | `LirpLongProperty` | `SimpleLongProperty` |
+| `fxBoolean(initialValue, dispatchToFxThread)` | `LirpBooleanProperty` | `SimpleBooleanProperty` |
+| `fxObject<T>(initialValue, dispatchToFxThread)` | `LirpObjectProperty<T>` | `SimpleObjectProperty<T?>` |
+
+### Entity Declaration
+
+Declare scalar delegates as `val` properties — each exposes a typed JavaFX property:
+
+```kotlin
+class MyEntity(override val id: Int, name: String, score: Double) :
+    ReactiveEntityBase<Int, MyEntity>(), IdentifiableEntity<Int> {
+
+    val nameProperty: StringProperty by fxString(name)
+    val scoreProperty: DoubleProperty by fxDouble(score)
+    val activeProperty: BooleanProperty by fxBoolean(false)
+    val tagProperty: ObjectProperty<String?> by fxObject<String?>(null)
+
+    override fun clone() = MyEntity(id, nameProperty.get(), scoreProperty.get())
+}
+```
+
+### Dual Notification for Scalar Properties
+
+When the entity is added to a repository, `RegistryBase.bindEntityRefs` detects each `FxScalarPropertyDelegate` in the entity's `delegateRegistry` (via the `FxScalarPropertyDelegate` cross-module interface defined in `lirp-core`) and injects a mutation callback. From that point, setting a value fires:
+
+1. **JavaFX `ChangeListener` notifications** — all listeners registered on the property receive `(observable, oldValue, newValue)`.
+2. **Lirp `ReactiveMutationEvent`** — a clone of the entity is taken before the mutation, and the event is emitted on the entity's publisher with `oldEntity` and `newEntity` snapshots.
+
+```kotlin
+entity.nameProperty.addListener { _, old, new ->
+    println("Name changed: $old -> $new")
+}
+
+entity.subscribe { event ->
+    println("Mutation: ${event.oldEntity.nameProperty.get()} -> ${event.newEntity.nameProperty.get()}")
+}
+
+entity.nameProperty.set("Updated")
+// Both callbacks fire for this single mutation.
+```
+
+Setting a property on an entity that has **not** been added to a repository still updates the value and fires JavaFX `ChangeListener`s; no `ReactiveMutationEvent` is emitted (no callback has been bound).
+
+### withEventsDisabled Behavior
+
+When event emission is suppressed (via `withEventsDisabled`), the mutation still executes and JavaFX `ChangeListener`s still fire, but no `ReactiveMutationEvent` is emitted on the entity's publisher.
+
+### RegistryBase Wiring
+
+The `FxScalarPropertyDelegate` interface (defined in `lirp-core`, implemented by all `Lirp*Property` classes) has a single method:
+
+```kotlin
+fun bindMutationCallback(callback: (() -> Unit) -> Unit)
+```
+
+`RegistryBase.bindEntityRefs` iterates the entity's `delegateRegistry`, detects instances of `FxScalarPropertyDelegate`, and calls `bindMutationCallback` with a lambda that wraps each `set()` call in `ReactiveEntityBase.emitFxScalarMutation`. This maintains clone-before-mutation ordering required for correct `oldEntity` snapshots.
+
+### Java Static Factory Access
+
+Java callers use `FxProperties` for static factory access instead of top-level Kotlin functions:
+
+```java
+LirpStringProperty name  = FxProperties.string("default", true);
+LirpIntegerProperty age  = FxProperties.integer(0, true);
+LirpDoubleProperty score = FxProperties.double_(0.0, true);
+LirpBooleanProperty active = FxProperties.boolean_(false, true);
+LirpObjectProperty<String> tag = FxProperties.object_(null, true);
+
+// Collection factories also available via FxProperties:
+FxAggregateListProxy<Integer, Track> tracks =
+    FxProperties.aggregateList(List.of(), true);
+```
+
+Method names for Java reserved words (`double`, `float`, `long`, `boolean`) use a trailing underscore suffix.

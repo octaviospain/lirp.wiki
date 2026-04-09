@@ -6,5 +6,6 @@
 * [Persistence](Persistence)
   * [SQL Persistence](SQL-Persistence)
   * [JSON Persistence](JSON-Persistence)
+* [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)
 * [Architecture Overview](Architecture-Overview)

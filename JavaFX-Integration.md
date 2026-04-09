@@ -112,7 +112,7 @@ This means fx proxies participate fully in lirp's aggregate lifecycle: cascade a
 
 ## Scalar Property Delegates
 
-`lirp-fx` provides scalar property delegates that bridge individual lirp reactive properties with JavaFX property types. Unlike collection delegates, scalar delegates do not require `@Aggregate` and wrap standard JavaFX `Simple*Property` classes.
+`lirp-fx` provides scalar property delegates that bridge individual lirp reactive properties with JavaFX property types. These delegates wrap standard JavaFX `Simple*Property` classes and do not represent aggregate references, so they do not require `@Aggregate` (see [Annotations Guide](#annotations-guide) below).
 
 ### Available Factory Functions
 
@@ -184,15 +184,41 @@ fun bindMutationCallback(callback: (() -> Unit) -> Unit)
 Java callers use `FxProperties` for static factory access instead of top-level Kotlin functions:
 
 ```java
-LirpStringProperty name  = FxProperties.string("default", true);
-LirpIntegerProperty age  = FxProperties.integer(0, true);
-LirpDoubleProperty score = FxProperties.double_(0.0, true);
-LirpBooleanProperty active = FxProperties.boolean_(false, true);
-LirpObjectProperty<String> tag = FxProperties.object_(null, true);
+LirpStringProperty name  = FxProperties.fxString("default", true);
+LirpIntegerProperty age  = FxProperties.fxInteger(0, true);
+LirpDoubleProperty score = FxProperties.fxDouble(0.0, true);
+LirpBooleanProperty active = FxProperties.fxBoolean(false, true);
+LirpObjectProperty<String> tag = FxProperties.fxObject(null, true);
 
 // Collection factories also available via FxProperties:
 FxAggregateListProxy<Integer, Track> tracks =
-    FxProperties.aggregateList(List.of(), true);
+    FxProperties.fxAggregateList(List.of(), true);
 ```
 
-Method names for Java reserved words (`double`, `float`, `long`, `boolean`) use a trailing underscore suffix.
+Method names mirror the top-level Kotlin factory functions, using the `fx` prefix consistently.
+
+## Annotations Guide
+
+The `lirp-fx` delegates have different annotation requirements depending on whether they represent **aggregate references** (entity-to-entity relationships) or **reactive property wrappers** (scalar values).
+
+### `@Aggregate` — required for aggregate reference delegates only
+
+`@Aggregate` is required on any property that models a relationship between entities via ID references. This applies to both collection and scalar aggregate delegates:
+
+| Delegate | Type | `@Aggregate` required? |
+|----------|------|----------------------|
+| `aggregate()` | scalar entity reference | **Yes** |
+| `aggregateList()` / `aggregateSet()` | read-only collection reference | **Yes** |
+| `mutableAggregateList()` / `mutableAggregateSet()` | mutable collection reference | **Yes** |
+| `fxAggregateList()` / `fxAggregateSet()` | JavaFX collection reference | **Yes** |
+| `fxString()`, `fxInteger()`, `fxDouble()`, etc. | scalar property wrapper | No |
+| `reactiveProperty()` | scalar property wrapper | No |
+
+Without `@Aggregate`, the KSP processor does not generate the `_LirpRefAccessor` class, and `RegistryBase` will throw `IllegalStateException` at runtime when attempting to bind the entity's references.
+
+### `@PersistenceMapping` and `@PersistenceProperty` — SQL persistence only
+
+These annotations are only relevant when using `SqlRepository`. They are not needed for `VolatileRepository`, `JsonFileRepository`, or any `lirp-fx` delegate.
+
+- **`@PersistenceMapping`** — placed on the entity class to trigger SQL table definition generation. Convention-over-configuration infers the table name from the class name; use the `name` parameter to override.
+- **`@PersistenceProperty`** — placed on individual properties to customize SQL column details (name, length, precision, scale, type). Optional — defaults are inferred from Kotlin types.

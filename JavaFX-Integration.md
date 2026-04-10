@@ -1,6 +1,6 @@
 # JavaFX Integration (lirp-fx)
 
-The `lirp-fx` module bridges lirp's mutable aggregate collection delegates with JavaFX `ObservableList` and `ObservableSet`. It provides `fxAggregateList()` and `fxAggregateSet()` factory functions that produce proxies implementing both the JavaFX observable contract and lirp's `AggregateCollectionRef` interface.
+The `lirp-fx` module bridges lirp's mutable aggregate collection delegates with JavaFX `ObservableList` and `ObservableSet`. It provides `fxAggregateList()` and `fxAggregateSet()` factory functions that produce observable collections implementing both the JavaFX observable contract and lirp's `AggregateCollectionRef` interface.
 
 ## Factory Functions
 
@@ -10,10 +10,10 @@ The `lirp-fx` module bridges lirp's mutable aggregate collection delegates with 
 fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateList(
     initialIds: List<K> = emptyList(),
     dispatchToFxThread: Boolean = true
-): FxAggregateListProxy<K, E>
+): FxAggregateList<K, E>
 ```
 
-Returns an `FxAggregateListProxy` that implements `ObservableList<E>` and `AggregateCollectionRef<K, E>`. Use it as a property delegate:
+Returns an `FxAggregateList` that implements `ObservableList<E>` and `AggregateCollectionRef<K, E>`. Use it as a property delegate:
 
 ```kotlin
 @Aggregate(onDelete = CascadeAction.DETACH)
@@ -26,25 +26,29 @@ val tracks by fxAggregateList<Int, Track>(initialTrackIds)
 fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateSet(
     initialIds: Set<K> = emptySet(),
     dispatchToFxThread: Boolean = true
-): FxAggregateSetProxy<K, E>
+): FxAggregateSet<K, E>
 ```
 
-Returns an `FxAggregateSetProxy` that implements `ObservableSet<E>` and `AggregateCollectionRef<K, E>`. Per the JavaFX `SetChangeListener` contract, batch operations fire one `Change` per element.
+Returns an `FxAggregateSet` that implements `ObservableSet<E>` and `AggregateCollectionRef<K, E>`. Per the JavaFX `SetChangeListener` contract, batch operations fire one `Change` per element.
 
 ```kotlin
 @Aggregate(onDelete = CascadeAction.DETACH)
 val playlists by fxAggregateSet<Int, Playlist>(initialPlaylistIds)
 ```
 
-## How Fx Proxies Work
+### fxProjectionMap
 
-Each fx proxy wraps a `MutableAggregateListProxy` or `MutableAggregateSetProxy` from lirp-core. The proxy maintains a **local element cache** in parallel with the inner proxy's backing ID collection:
+See [Projection Maps](Projection-Maps) for full documentation, usage examples, and Java interop.
 
-- **Mutations** update both the inner proxy (for ID tracking and serialization) and the local cache (for element references and JavaFX `Change` snapshotting).
+## How Fx Collections Work
+
+Each fx collection wraps a `MutableAggregateList` or `MutableAggregateSet` from lirp-core. The fx collection maintains a **local element cache** in parallel with the inner collection's backing ID store:
+
+- **Mutations** update both the inner collection (for ID tracking and serialization) and the local cache (for element references and JavaFX `Change` snapshotting).
 - **Read operations** (`get`, `size`, `iterator`) use the local cache, avoiding registry resolution overhead.
 - **JavaFX `Change` objects** are constructed from the local cache snapshots taken before/after mutation.
 
-When an entity using fx delegates is added to a repository, `RegistryBase.bindEntityRefs` detects the `FxObservableCollectionProxy` interface and recursively unwraps it to reach the inner mutable delegate for registry binding and collection emission callback injection.
+When an entity using fx delegates is added to a repository, `RegistryBase.bindEntityRefs` detects the `FxObservableCollection` interface and recursively unwraps it to reach the inner mutable delegate for registry binding and collection emission callback injection.
 
 ## Dual Notification
 
@@ -102,9 +106,9 @@ Configure module-path patching in your test JVM args to enable Monocle as the he
 
 ## RegistryBase Integration
 
-The `FxObservableCollectionProxy` interface (defined in `lirp-core`) enables `RegistryBase` to detect fx proxies without a circular dependency on `lirp-fx`. When `RegistryBase.bindEntityRefs` encounters a delegate that implements `FxObservableCollectionProxy`, it:
+The `FxObservableCollection` interface (defined in `lirp-core`) enables `RegistryBase` to detect fx proxies without a circular dependency on `lirp-fx`. When `RegistryBase.bindEntityRefs` encounters a delegate that implements `FxObservableCollection`, it:
 
-1. Calls `innerMutableProxy` to get the wrapped `MutableAggregateListProxy` or `MutableAggregateSetProxy`.
+1. Calls `innerMutableProxy` to get the wrapped `MutableAggregateList` or `MutableAggregateSet`.
 2. Recursively unwraps to reach the `AbstractMutableAggregateCollectionRefDelegate`.
 3. Binds the registry and injects the collection emission callback.
 
@@ -191,7 +195,7 @@ LirpBooleanProperty active = FxProperties.fxBoolean(false, true);
 LirpObjectProperty<String> tag = FxProperties.fxObject(null, true);
 
 // Collection factories also available via FxProperties:
-FxAggregateListProxy<Integer, Track> tracks =
+FxAggregateList<Integer, Track> tracks =
     FxProperties.fxAggregateList(List.of(), true);
 ```
 

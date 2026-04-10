@@ -6,6 +6,7 @@
 * [Persistence](Persistence)
   * [SQL Persistence](SQL-Persistence)
   * [JSON Persistence](JSON-Persistence)
+* [Projection Maps](Projection-Maps)
 * [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)
 * [Architecture Overview](Architecture-Overview)

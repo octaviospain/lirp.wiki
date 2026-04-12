@@ -9,7 +9,8 @@ The `lirp-fx` module bridges lirp's mutable aggregate collection delegates with 
 ```kotlin
 fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateList(
     initialIds: List<K> = emptyList(),
-    dispatchToFxThread: Boolean = true
+    dispatchToFxThread: Boolean = true,
+    lazySnapshot: Boolean = false
 ): FxAggregateList<K, E>
 ```
 
@@ -25,7 +26,8 @@ val tracks by fxAggregateList<Int, Track>(initialTrackIds)
 ```kotlin
 fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateSet(
     initialIds: Set<K> = emptySet(),
-    dispatchToFxThread: Boolean = true
+    dispatchToFxThread: Boolean = true,
+    lazySnapshot: Boolean = false
 ): FxAggregateSet<K, E>
 ```
 
@@ -49,6 +51,29 @@ Each fx collection wraps a `MutableAggregateList` or `MutableAggregateSet` from 
 - **JavaFX `Change` objects** are constructed from the local cache snapshots taken before/after mutation.
 
 When an entity using fx delegates is added to a repository, `RegistryBase.bindEntityRefs` detects the `FxObservableCollection` interface and recursively unwraps it to reach the inner mutable delegate for registry binding and collection emission callback injection.
+
+## Lazy-Snapshot Mode
+
+For collections with 10k+ entities, the default local element cache doubles memory consumption: the inner collection holds entity IDs, while the fx proxy holds a parallel list of entity references. Pass `lazySnapshot = true` to eliminate the cache entirely:
+
+```kotlin
+@Aggregate(onDelete = CascadeAction.DETACH)
+val items by fxAggregateList<Int, AudioItem>(lazySnapshot = true)
+```
+
+In lazy-snapshot mode:
+
+- `size` returns `innerProxy.size` (ID count, no registry access)
+- `get(index)` resolves the entity from the registry on each call
+- `iterator()` snapshots `innerProxy.resolveAll()` at the time of the call
+- `contains(element)` delegates to the inner proxy's ID-based check
+- All mutation operations (`add`, `addAll`, `remove`, `removeAt`, `removeAll`, `retainAll`, `clear`, `set`, `setAll`) skip the local cache update
+- `syncLocalCache()` is a no-op
+- All `ListChangeListener.Change` / `SetChangeListener.Change` notifications fire identically to eager mode
+
+**Trade-off:** Per-access registry lookups replace cache hits. For large collections where memory savings outweigh lookup latency, lazy-snapshot mode is the correct choice.
+
+**Precondition:** The entity must be added to a repository before any structural access that resolves entities (`get`, `iterator`, `resolveAll`). This is the same precondition as all aggregate collection delegates; eager mode hides it by caching references at add-time.
 
 ## Dual Notification
 

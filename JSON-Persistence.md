@@ -187,6 +187,17 @@ Example for `MyEntity(id = 1, name = "Alice", items = [10, 20])`:
 
 `LirpEntitySerializer` does not affect `@Serializable` entities — they continue to use their plugin-generated serializer unchanged.
 
+### KSP-Accelerated FxScalar Access
+
+Entities with JavaFX property delegates (`fxString()`, `fxInteger()`, `fxDouble()`, `fxFloat()`, `fxLong()`, `fxBoolean()`, `fxObject()`) require `LirpEntitySerializer` to read and write values through the underlying JavaFX property. By default this uses `java.lang.reflect.Method`, which requires `--add-opens` JVM flags.
+
+When `lirp-ksp` is applied to the entity, the KSP processor generates a `{ClassName}_LirpFxScalarAccessor` class that provides direct lambda accessors for each FxScalar property. `LirpEntitySerializer` discovers this class at startup via a `Class.forName` lookup and uses the lambdas instead of reflection:
+
+- **KSP path (preferred):** `{ClassName}_LirpFxScalarAccessor` is found — direct method calls, no `--add-opens` required
+- **Reflection fallback:** accessor not found — falls back to `java.lang.reflect.Method` and logs a `WARN`-level deprecation message at startup. The `--add-opens` flags in `build.gradle` are required for this path only.
+
+`LirpAccessorValidationProcessor` enforces at compile time that entities with FxScalar or `@Indexed` delegates have their corresponding accessor classes generated in the same KSP round. A missing accessor produces a build error identifying the entity and the missing class.
+
 ### Migration from `@Serializable` to `LirpEntitySerializer`
 
 To migrate an existing `@Serializable` entity to delegate-based serialization:

@@ -10,3 +10,4 @@
 * [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)
 * [Architecture Overview](Architecture-Overview)
+* [Performance Benchmarks](Performance-Benchmarks)

@@ -21,7 +21,22 @@ dependencies {
 ### External Consumer Setup (Gradle)
 
 When using lirp from an external project (not a monorepo), apply the `net.transgressoft.lirp.sql`
-Gradle plugin to enable automatic `SqlTableDef` generation without any manual configuration:
+Gradle plugin to enable automatic `SqlTableDef` generation without any manual configuration.
+
+Since the plugin is published to Maven Central (not the Gradle Plugin Portal), add `mavenCentral()`
+to `pluginManagement` repositories in your `settings.gradle`:
+
+```groovy
+// settings.gradle
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+```
+
+Then apply the plugin in your `build.gradle`:
 
 ```groovy
 plugins {
@@ -36,9 +51,10 @@ dependencies {
 }
 ```
 
-The plugin detects `lirp-sql` in your `implementation` dependencies and automatically adds it to
-the `ksp` configuration. This makes the KSP resolver find `SqlTableDef` at compile time, enabling
-SQL-aware table definition generation. No manual `ksp { arg(...) }` configuration is needed.
+The plugin detects `lirp-sql` in your `implementation`, `api`, `compileOnly`, or `compileOnlyApi`
+dependencies and automatically adds it to the `ksp` configuration. This makes the KSP resolver
+find `SqlTableDef` at compile time, enabling SQL-aware table definition generation. No manual
+`ksp { arg(...) }` configuration is needed.
 
 ### How Detection Works
 

@@ -18,6 +18,42 @@ dependencies {
 }
 ```
 
+### External Consumer Setup (Gradle)
+
+When using lirp from an external project (not a monorepo), apply the `net.transgressoft.lirp.sql`
+Gradle plugin to enable automatic `SqlTableDef` generation without any manual configuration:
+
+```groovy
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version 'X.Y.Z'
+    id 'com.google.devtools.ksp' version 'X.Y.Z'
+    id 'net.transgressoft.lirp.sql' version 'X.Y.Z'
+}
+
+dependencies {
+    implementation 'net.transgressoft:lirp-sql:X.Y.Z'
+    ksp 'net.transgressoft:lirp-ksp:X.Y.Z'
+}
+```
+
+The plugin detects `lirp-sql` in your `implementation` dependencies and automatically adds it to
+the `ksp` configuration. This makes the KSP resolver find `SqlTableDef` at compile time, enabling
+SQL-aware table definition generation. No manual `ksp { arg(...) }` configuration is needed.
+
+### How Detection Works
+
+`TableDefProcessor` uses `resolver.getClassDeclarationByName` to check if `SqlTableDef` is on
+the KSP resolver's classpath:
+
+- **Monorepo / multi-module:** The resolver finds `SqlTableDef` because `lirp-sql` is a project dependency within the same build.
+- **External consumers:** The `net.transgressoft.lirp.sql` Gradle plugin adds `lirp-sql` to the `ksp` configuration, making the resolver find it.
+- **Not detected:** An info-level diagnostic is logged and `LirpTableDef` (descriptor-only, without `fromRow`/`toParams`) is generated instead.
+
+### Non-Gradle Consumers
+
+The `lirp-sql` JAR includes a `META-INF/lirp/sql.marker` resource file. Build tools that expose
+compile dependencies to KSP processors can use this marker for auto-detection outside the Gradle ecosystem.
+
 ---
 
 ## Entity Setup

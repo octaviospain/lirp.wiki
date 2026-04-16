@@ -49,10 +49,36 @@ the KSP resolver's classpath:
 - **External consumers:** The `net.transgressoft.lirp.sql` Gradle plugin adds `lirp-sql` to the `ksp` configuration, making the resolver find it.
 - **Not detected:** An info-level diagnostic is logged and `LirpTableDef` (descriptor-only, without `fromRow`/`toParams`) is generated instead.
 
-### Non-Gradle Consumers
+### Maven Consumers
 
-The `lirp-sql` JAR includes a `META-INF/lirp/sql.marker` resource file. Build tools that expose
-compile dependencies to KSP processors can use this marker for auto-detection outside the Gradle ecosystem.
+Maven users must manually add `lirp-sql` as a processor dependency in the KSP Maven plugin
+configuration so the KSP resolver can discover `SqlTableDef` on its classpath:
+
+```xml
+<plugin>
+    <groupId>com.google.devtools.ksp</groupId>
+    <artifactId>symbol-processing-maven-plugin</artifactId>
+    <version>X.Y.Z</version>
+    <configuration>
+        <processorDependencies>
+            <dependency>
+                <groupId>net.transgressoft</groupId>
+                <artifactId>lirp-ksp</artifactId>
+                <version>X.Y.Z</version>
+            </dependency>
+            <dependency>
+                <groupId>net.transgressoft</groupId>
+                <artifactId>lirp-sql</artifactId>
+                <version>X.Y.Z</version>
+            </dependency>
+        </processorDependencies>
+    </configuration>
+</plugin>
+```
+
+The Gradle plugin is not available for Maven. The `processorDependencies` block places `lirp-sql`
+on the KSP processor classpath, which is what allows `resolver.getClassDeclarationByName()` to
+find `SqlTableDef` and generate SQL-aware table definitions.
 
 ---
 

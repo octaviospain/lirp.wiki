@@ -499,5 +499,6 @@ categoryRepo.close()
 
 - Persist entities and aggregates to JSON files: [Persistence](Persistence)
 - Use LIRP from Java: [Java Interop](Java-Interop)
+- [Transactional Boundaries](Transactional-Boundaries) — what spans two aggregates and what doesn't, plus optimistic-locking semantics and the saga/compensation pattern built on `CrudEvent` subscribers
 
 **Previous:** [Core Concepts](Core-Concepts) | **Next:** [Persistence](Persistence)

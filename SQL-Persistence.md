@@ -244,6 +244,48 @@ repo.subscribe(CrudEvent.Type.CREATE) { event ->
 
 Entity-level mutation subscriptions also work — `PersistentRepositoryBase` auto-subscribes each entity on `add()` and enqueues a `PendingUpdate` on property changes, which triggers a SQL UPDATE in the next debounce flush.
 
+### Optimistic Locking
+
+Annotate a `Long` reactive property with `@Version` to enable optimistic locking for the entity:
+
+```kotlin
+import net.transgressoft.lirp.persistence.Version
+
+class Order(override val id: Int) : ReactiveEntityBase<Int, Order>() {
+    var status: String by reactiveProperty("PENDING")
+    @Version var version: Long by reactiveProperty(0L)
+    override val uniqueId: String get() = "order-$id"
+    override fun clone() = Order(id).also { it.withEventsDisabled { it.status = status; it.version = version } }
+}
+```
+
+**SQL-level mechanism.** Every `UPDATE` and `DELETE` on a versioned entity becomes
+`... WHERE id = ? AND version = ?`. Zero rows affected indicates a concurrent writer
+modified the row since the in-memory snapshot was taken. The library:
+
+1. Re-SELECTs the canonical row from the database.
+2. Applies the canonical state to the in-memory entity instance via the KSP-generated
+   `applyRow` method, wrapped in `entity.withEventsDisabled { ... }`.
+3. Emits `StandardCrudEvent.Conflict(oldEntity, newEntity, expectedVersion, actualVersion)`.
+
+Consumers subscribe to the `Conflict` event to react:
+
+```kotlin
+repo.subscribe { event ->
+    if (event is StandardCrudEvent.Conflict<Int, Order>) {
+        // event.entities.values.single()    — canonical state (already swapped in-memory)
+        // event.oldEntities.values.single() — the local state that lost the race
+        // event.expectedVersion, event.actualVersion
+    }
+}
+```
+
+`OptimisticLockException` is caught internally; consumers never see it synchronously. The
+`Conflict` event is the sole channel.
+
+See [Transactional Boundaries](Transactional-Boundaries) for the full transactional model,
+non-guarantees, and a saga/compensation example.
+
 ---
 
 ## Auto Table Creation

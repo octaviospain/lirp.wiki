@@ -178,6 +178,8 @@ KSP generates `{ClassName}_LirpTableDef` for each annotated entity. The generate
 
 Properties with types outside this list trigger a KSP error at compile time — no silent schema mismatches at runtime.
 
+> Declaring an entity with `UUID` as its ID type, and the trade-offs vs `Int`/`Long`, are covered in [Core Concepts — Entity ID Types](Core-Concepts#entity-id-types).
+
 ---
 
 ## Repository Configuration

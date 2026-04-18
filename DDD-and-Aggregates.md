@@ -42,6 +42,43 @@ The delegate is bound to the `Category` registry automatically when `Product` is
 
 > **KSP required:** `@Aggregate` requires the `lirp-ksp` processor applied via the KSP Gradle plugin. Without it, the annotation has no effect at runtime.
 
+### Optional References via `optionalAggregate`
+
+Not every aggregate reference is required. A self-referencing hierarchy has a root with no parent; an optional link between two aggregates leaves the child unresolved until the parent is chosen. For these cases, LIRP provides a sibling of `aggregate()` that accepts a nullable ID provider:
+
+```kotlin
+import net.transgressoft.lirp.persistence.optionalAggregate
+
+class Tenant(
+    override val id: UUID,
+    val name: String,
+    val parentTenantId: UUID? = null
+) : ReactiveEntityBase<UUID, Tenant>() {
+
+    @Aggregate(onDelete = CascadeAction.DETACH)
+    @Transient
+    val parentTenant by optionalAggregate<UUID, Tenant> { parentTenantId }
+
+    override val uniqueId = "tenant-$id"
+    override fun clone() = Tenant(id, name, parentTenantId)
+}
+
+val root = Tenant(id = UUID.randomUUID(), name = "Root")
+val child = Tenant(id = UUID.randomUUID(), name = "Child", parentTenantId = root.id)
+
+root.parentTenant.resolve()   // Optional.empty — root has no parent
+child.parentTenant.resolve()  // Optional[Tenant(name=Root)]
+```
+
+**Key differences from `aggregate()`:**
+
+- `optionalAggregate` accepts `() -> K?` (a nullable ID provider); `aggregate` accepts `() -> K`.
+- `resolve()` returns `Optional.empty()` when the provider returns `null` — no exception.
+- Cascade and bubble-up operations are safely skipped when the FK is null; there is no "phantom deleted parent" case.
+- The returned delegate is still an `AggregateRefDelegate<K, E>`; `isOptional` is `true` so downstream code (for example, schema generators) can distinguish nullable references.
+
+Use `optionalAggregate` for self-referential hierarchies (parent-child trees, org charts, threaded comments where a root has no predecessor). Required references keep `aggregate()`.
+
 ---
 
 ## Reference Resolution

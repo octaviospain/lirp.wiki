@@ -57,9 +57,9 @@ Every entity must provide two overrides:
 - **`uniqueId`** — a stable string identifier used by aggregate references and cross-repository operations. Typically `"${entityType}-$id"`.
 - **`clone()`** — a deep copy that captures pre-mutation state for event payloads. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
 
-### Event Suppression for Clone
+### Event Suppression (`withEventsDisabled`)
 
-When `clone()` needs to set reactive properties on the copy, the setters would normally trigger `mutateAndPublish`, which calls `clone()` again — causing infinite recursion. The `withEventsDisabled {}` block suppresses event emission while still executing the mutation:
+Reactive property assignments normally emit `MutationEvent`s. For some workflows the emission is undesirable — for example, cloning an entity where setters would recurse into `mutateAndPublish`, or swapping in canonical state recovered from disk. `ReactiveEntity.withEventsDisabled { }` wraps a block, suppresses emission for the duration, and restores the prior state afterward (even if the block throws):
 
 ```kotlin
 override fun clone(): Product = Product(id).apply {
@@ -70,15 +70,90 @@ override fun clone(): Product = Product(id).apply {
 }
 ```
 
-Three protected methods are available on `ReactiveEntityBase`:
+Three methods on `ReactiveEntityBase` control event emission. `withEventsDisabled { }` is **public** (declared on the `ReactiveEntity` interface in `lirp-api/.../ReactiveEntity.kt`) and is the consumer-facing entry point. `disableEvents()` and `enableEvents()` are `protected` helpers intended for subclass use inside custom mutation helpers.
 
-| Method | Description |
-|--------|-------------|
-| `disableEvents()` | Suppresses emission until `enableEvents()` is called |
-| `enableEvents()` | Restores normal event emission |
-| `withEventsDisabled { }` | Scoped suppression — restores state even if the block throws |
+| Method | Visibility | Description |
+|--------|------------|-------------|
+| `disableEvents()` | `protected` | Suppresses emission until `enableEvents()` is called |
+| `enableEvents()` | `protected` | Restores normal event emission |
+| `withEventsDisabled { }` | `public` | Scoped suppression — restores state even if the block throws |
 
 When events are disabled, `mutateAndPublish` and reactive property delegates still execute the mutation action, but skip the clone-compare and event emission steps.
+
+#### Use Cases
+
+**1. Clone / copy construction (the original motivation).** Shown above. Without `withEventsDisabled`, every property setter on the new instance would call `mutateAndPublish`, which calls `clone()` again — infinite recursion.
+
+**2. Conflict recovery / `applyRow` state swap.** When a persistent repository detects a concurrent write, it re-selects the canonical row from the database and applies it to the in-memory entity. The swap uses `withEventsDisabled` so no new `PendingUpdate` is enqueued for the swap itself — only the `Conflict` event is emitted (see [Transactional Boundaries](Transactional-Boundaries)). Consumers who need to re-hydrate an entity from an external source (for example, restore-from-disk after a reload) can apply the same pattern:
+
+```kotlin
+val diskSnapshot: Order = loadFromDisk(id)
+order.withEventsDisabled {
+    order.status = diskSnapshot.status
+    order.total  = diskSnapshot.total
+}
+// A single manual emit can follow if downstream consumers need to observe the swap.
+```
+
+**3. Bulk mutation / no-event window.** During bulk imports, test fixtures, or multi-field atomic mutations where per-field events are noise, `withEventsDisabled` collapses the mutation window and lets the caller emit a single summary event afterward (or none at all):
+
+```kotlin
+entities.forEach { entity ->
+    entity.withEventsDisabled {
+        entity.field1 = import.field1
+        entity.field2 = import.field2
+        entity.field3 = import.field3
+    }
+}
+```
+
+#### Threading and Exception Safety
+
+The `eventsDisabled` flag is per-entity-instance — suppression on one entity does not affect another. `withEventsDisabled` captures the prior flag value and restores it in a `finally` block, so the entity returns to its previous emission state even if the action throws. Concurrent mutation from a second thread during the suppressed window is still a classic race condition — synchronize externally if that matters for your use case.
+
+---
+
+## Entity ID Types
+
+LIRP entity IDs must implement `Comparable<K>`. Common choices are `Int`, `Long`, `String`, and `java.util.UUID`. Each has trade-offs in declaration ergonomics, persistence shape, and distributed-system fit.
+
+### Declaring an Entity with UUID IDs
+
+```kotlin
+import net.transgressoft.lirp.entity.ReactiveEntityBase
+import java.util.UUID
+
+class Tenant(
+    override val id: UUID,
+    val name: String
+) : ReactiveEntityBase<UUID, Tenant>() {
+
+    var active: Boolean by reactiveProperty(true)
+
+    override val uniqueId = "tenant-$id"
+    override fun clone() = Tenant(id, name).also { it.withEventsDisabled { it.active = active } }
+}
+
+val tenant = Tenant(id = UUID.randomUUID(), name = "Acme")
+```
+
+**When to choose `UUID` over `Long`/`Int`:**
+
+- **Distributed generation:** clients or services can mint IDs without coordinating with a central sequence. Useful when entities originate offline or across multiple writers.
+- **No sequence exposure:** record counts and growth rates aren't leaked by the ID space.
+- **Seamless cross-system references:** UUIDs are portable across databases, services, and logs without reconciling sequence ranges.
+
+Trade-offs:
+
+- **Wider index keys** — 16 bytes vs 4–8 bytes for `Int`/`Long`. Acceptable for most workloads; relevant when an index is hot and cache-sensitive.
+- **Less human-readable** — logs and debug output lose at-a-glance identifier recognition.
+
+**Persistence behavior:**
+
+- **SQL:** `UUID` properties map to `ColumnType.UuidType`, which becomes Exposed's `uuid()` column. In PostgreSQL this uses the native `uuid` type; in MySQL/MariaDB it is stored as `BINARY(16)`. See the [type mapping table](SQL-Persistence#supported-column-types) for the full list.
+- **JSON:** `UUID` serializes as its standard string form (for example, `"550e8400-e29b-41d4-a716-446655440000"`).
+
+`Int` and `Long` remain the right choice for scoped aggregates where a local sequence is fine, clear ID growth is valuable (for example, auto-incrementing order numbers), or when tight packing in hot indexes matters more than cross-system portability.
 
 ---
 

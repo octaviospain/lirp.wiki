@@ -183,7 +183,7 @@ Example for `MyEntity(id = 1, name = "Alice", items = [10, 20])`:
 | New entity using `reactiveProperty()` and/or mutable aggregate delegates | `lirpSerializer()` |
 | Existing entity already annotated with `@Serializable` | Keep `@Serializable` — unchanged |
 | Entity needing custom serialization logic (type discriminators, rename fields) | `@Serializable` with custom serializer |
-| Polymorphic hierarchy | `@Serializable` + `SerializersModule` + `TransEntityPolymorphicSerializer` |
+| Polymorphic hierarchy | `@Serializable` + `SerializersModule` + `LirpEntityPolymorphicSerializer` |
 
 `LirpEntitySerializer` does not affect `@Serializable` entities — they continue to use their plugin-generated serializer unchanged.
 

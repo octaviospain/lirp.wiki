@@ -1,6 +1,7 @@
 **LIRP Wiki**
 
 * [Home / Getting Started](Home)
+* [Consuming LIRP](Consuming-LIRP)
 * [Core Concepts](Core-Concepts)
 * [DDD & Aggregates](DDD-and-Aggregates)
 * [Persistence](Persistence)

@@ -12,7 +12,7 @@ LIRP provides two projection map implementations:
 Both implementations:
 - **Lazy initialization** — source subscription and initial state build on the first access
 - **Incremental updates** — only the affected bucket key changes on each source add/remove
-- **Natural key ordering** — `TreeMap` backing ensures sorted keys
+- **Natural key ordering** — `ConcurrentSkipListMap` backing preserves sorted keys with CME-free iteration under concurrent reads
 - **Read-only** — mutation methods throw `UnsupportedOperationException`; all mutations flow through the source collection
 - **Empty bucket cleanup** — removing the last entity from a group removes the key entirely
 
@@ -130,3 +130,11 @@ Kotlin callers should use `by fxProjectionMap(...)` delegation.
 ## Source Declaration Order
 
 The source delegate **must be declared before** the projection in the entity class body so that the `::property` reference is resolved correctly at delegation time.
+
+## Thread Safety
+
+Both `ProjectionMap` and `FxProjectionMap` use `ConcurrentSkipListMap` as the backing map. Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection mutates from a different thread concurrently with iteration.
+
+Readers observe a **weakly-consistent** snapshot of map state at the point of access. Entries added concurrently may or may not be visible mid-iteration; iteration finishes without error in either case. The projection does not provide cross-thread atomicity for compound read-modify-write of an individual bucket — that contract is unchanged from the existing single-thread mutation model. Mutations still flow through the source collection's projection callback (lirp-core) or `ListChangeListener` / `SetChangeListener` (lirp-fx), and those callbacks fire on the same thread that performed the source mutation.
+
+For FX consumers, the [`dispatchToFxThread`](JavaFX-Integration#fx-thread-dispatch) parameter and the `ReactiveScope.flowScope` `Channel` alternative (when `dispatchToFxThread = false`) continue to serialize `MapChangeListener` notifications exactly as documented in [FX Thread Dispatch](JavaFX-Integration#fx-thread-dispatch). The choice of backing map is orthogonal to dispatch — the CME-free iteration guarantee applies regardless of which dispatch mode is selected.

@@ -6,6 +6,7 @@
 * [DDD & Aggregates](DDD-and-Aggregates)
 * [Persistence](Persistence)
   * [SQL Persistence](SQL-Persistence)
+  * [Desktop & Embedded Setup](Desktop-Embedded-Setup)
   * [JSON Persistence](JSON-Persistence)
   * [Transactional Boundaries](Transactional-Boundaries)
 * [Query DSL](Query-DSL)

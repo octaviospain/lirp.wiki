@@ -8,6 +8,7 @@
   * [SQL Persistence](SQL-Persistence)
   * [JSON Persistence](JSON-Persistence)
   * [Transactional Boundaries](Transactional-Boundaries)
+* [Query DSL](Query-DSL)
 * [Projection Maps](Projection-Maps)
 * [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)

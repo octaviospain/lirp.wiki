@@ -128,6 +128,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | [DDD & Aggregates](DDD-and-Aggregates) | `@Aggregate`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
 | [SQL Persistence](SQL-Persistence) | `SqlRepository`, entity annotations, configuration, CRUD, dialect support |
+| [Query DSL](Query-DSL) | Type-safe filtering, ordering, pagination with automatic index routing |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
 | [Architecture Overview](Architecture-Overview) | Entity hierarchy, event flow, module dependency, repository lifecycle diagrams |

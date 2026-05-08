@@ -415,13 +415,21 @@ The `onDelete` parameter works the same as for single references. The **default 
 ### Limitations
 
 - **Bubble-up is not supported** for collection references. Only single `aggregate()` delegates support `bubbleUp = true`.
-- **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically. KSP recognizes both immutable (`aggregateList`/`aggregateSet`) and mutable (`mutableAggregateList`/`mutableAggregateSet`) delegates — no hand-written accessor needed for either variant. All four cascade modes and `bubbleUp` rejection apply identically to both.
+- **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically. KSP also emits the per-collection junction descriptor (`<Parent>_<Property>_LirpJunctionTableDef`) and the typed `JunctionAccessor` that `SqlRepository` needs for read/write of the junction table. KSP recognizes both immutable (`aggregateList`/`aggregateSet`) and mutable (`mutableAggregateList`/`mutableAggregateSet`) delegates — no hand-written accessor needed for either variant. All four cascade modes and `bubbleUp` rejection apply identically to both.
+- **Backing field convention:** the lambda passed to `aggregateList { … }` / `aggregateSet { … }` must be a bare identifier naming a `var List<K>` / `var Set<K>` (or their mutable variants) declared on the same class — this is the field LIRP loads junction rows into. Anonymous initializers (`emptyList()`, `setOf(1, 2)`, constructor parameters used directly) trigger a `KSP[FK-04]` compile error.
 
 ---
 
 ## Cascade Configuration
 
-`@Aggregate` accepts an `onDelete` parameter that controls what happens when the referencing entity (`Product`) is removed from its repository:
+`@Aggregate` accepts an `onDelete` parameter that controls what happens when the referencing entity (`Product`) is removed from its repository. The same value drives **two independent enforcement layers**:
+
+1. **App-side cascade** — `RegistryBase` applies the action to peer repositories before the parent delete commits. This is what fires `CrudEvent`s, runs bubble-up unsubscribe, and lets `RESTRICT` raise an `IllegalStateException` synchronously.
+2. **SQL-side foreign-key cascade** — `SqlRepository` emits the matching `ON DELETE` clause on the entity's FK column (single refs) or junction table (collection refs). The database engine enforces referential integrity even if the application crashes mid-cascade or external SQL bypasses LIRP.
+
+The mapping is symmetric: `CASCADE` ↔ `ON DELETE CASCADE`, `RESTRICT` ↔ `ON DELETE RESTRICT`, `DETACH` ↔ `ON DELETE SET NULL`, `NONE` ↔ no FK constraint emitted. See [SQL Persistence — Foreign Keys & Junction Tables](SQL-Persistence#foreign-keys--junction-tables) for the SQL-side details (junction tables, deferred FK installation, dialect notes).
+
+`JsonFileRepository` does not enforce FK constraints at write time — the `JsonFkPolicy` setting controls how dangling refs encountered during load are handled. See [JSON Persistence — JsonFkPolicy](JSON-Persistence#jsonfkpolicy).
 
 ### CascadeAction.DETACH (default)
 
@@ -431,6 +439,8 @@ Cancels any active bubble-up subscription to the referenced entity. The referenc
 @Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
 val category by aggregate<Int, Category> { categoryId }
 ```
+
+> **SQL constraint:** `DETACH` maps to `ON DELETE SET NULL`, which requires the backing scalar to be nullable. KSP enforces this at compile time — `@Aggregate(onDelete = DETACH) val order by aggregate { orderId }` over a non-nullable `var orderId: Long` produces a clear `KSP[FK-03]` error pointing at the annotation. Make `orderId: Long?` or pick a different `CascadeAction` (`RESTRICT`, `CASCADE`, or `NONE`).
 
 ### CascadeAction.CASCADE
 

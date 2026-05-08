@@ -99,6 +99,35 @@ reloaded.close()
 | `mapSerializer` | — | kotlinx.serialization serializer for `Map<K, T>` |
 | `repositorySerializersModule` | empty module | Optional `SerializersModule` for polymorphic types |
 | `serializationDelay` | 300ms | Debounce window between last mutation and file write |
+| `fkPolicy` | `LOG_AND_RECONCILE` | How dangling `@Aggregate` refs are handled at load time. See [JsonFkPolicy](#jsonfkpolicy) below. |
+
+---
+
+## JsonFkPolicy
+
+`JsonFileRepository` has no schema-level enforcement of foreign-key integrity — the JSON file is just a serialised map of entity state. Cross-entity references can become **dangling** if the file is hand-edited, if a peer JSON file is restored from a stale backup, or if entities are migrated piecemeal across files. `JsonFkPolicy` controls what happens when such a reference is detected during load.
+
+The setting is the symmetric counterpart of SQL's `ON DELETE` clause — it answers the same question (*what should happen when a referenced row is missing?*) at the persistence layer rather than at the database engine. Reconciliation is treated as cleanup, not a domain mutation: **no `CrudEvent` is emitted and `@Version` is never bumped** when the policy adjusts an entity during load.
+
+| Policy | Behaviour |
+|---|---|
+| `LOG_AND_RECONCILE` (default) | Drop dangling collection IDs and null dangling nullable scalar refs while emitting one warning per affected entity. The repository always finishes loading, even if external state has drifted. |
+| `STRICT` | Throw `LirpDeserializationException` on load if any dangling reference is found. Mirrors `ON DELETE RESTRICT` semantics — the file is treated as authoritative and any mismatch with peer registries surfaces as a fatal error. |
+
+```kotlin
+class ProductJsonFileRepository(file: File) : JsonFileRepository<Int, Product>(
+    file = file,
+    mapSerializer = MapSerializer(Int.serializer(), lirpSerializer(Product(0, ""))),
+    fkPolicy = JsonFkPolicy.STRICT,  // fail loud on dangling refs at load
+)
+```
+
+**Choosing a policy:**
+
+- Use `LOG_AND_RECONCILE` (the default) for desktop/embedded use cases where users may roll back individual files, restore partial backups, or hand-edit data. Loading must always succeed; the warning log is enough to alert during development.
+- Use `STRICT` for tightly controlled deployments where the JSON file set is authoritative and dangling refs indicate corruption — typically server-side configuration stores or test fixtures.
+
+The policy applies only at **load time**. Once the in-memory state is established, refs are validated through the same `RegistryBase` plumbing as SQL-backed repositories — adding a reference to a non-existent entity at runtime fails fast just as it does for `SqlRepository`.
 
 ---
 

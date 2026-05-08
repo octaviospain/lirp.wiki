@@ -292,7 +292,112 @@ non-guarantees, and a saga/compensation example.
 
 ## Auto Table Creation
 
-On initialization, `SqlRepository` calls `SchemaUtils.create(table)` — the table is created if it does not exist. This is idempotent (no-op if the table already exists).
+On initialization, `SqlRepository` calls `SchemaUtils.create(table)` — the table is created if it does not exist. This is idempotent (no-op if the table already exists). When the entity declares `@Aggregate` collection references, junction tables are created in the same step (FK constraints are deferred — see [Foreign Keys & Junction Tables](#foreign-keys--junction-tables) below).
+
+---
+
+## Foreign Keys & Junction Tables
+
+`@Aggregate` references are persisted at the SQL layer as proper foreign-key constraints, not as encoded TEXT columns. The `onDelete` cascade declared on `@Aggregate` is the source of truth — KSP emits the corresponding SQL clause and `SqlRepository` enforces it through the database engine.
+
+Two shapes of reference are supported:
+
+- **Single-entity references** — `aggregate { scalarId }` and `optionalAggregate { scalarId }`. The scalar backing column carries an inline FK constraint (`REFERENCES … ON DELETE …`).
+- **Collection references** — `aggregateList`, `aggregateSet`, `mutableAggregateList`, `mutableAggregateSet`. A dedicated **junction table** stores `(parent_id, item_id)` pairs (plus a `position` column for ordered collections), with FK constraints on both sides.
+
+### Cascade-to-FK Mapping
+
+| `CascadeAction` | SQL `ON DELETE` clause | Behaviour |
+|---|---|---|
+| `CASCADE` | `ON DELETE CASCADE` | Engine deletes referenced/junction rows when the parent row is deleted. |
+| `RESTRICT` | `ON DELETE RESTRICT` | Engine rejects parent deletion while referencing rows exist; surfaces as a SQL exception. |
+| `DETACH` | `ON DELETE SET NULL` | Engine clears the FK column. **Requires a nullable backing scalar** for single refs — KSP rejects `DETACH` on non-nullable properties at compile time with a clear error. |
+| `NONE` | (no FK constraint emitted) | Plain column / junction table without engine-level integrity. App-side cascade still runs via `RegistryBase`. |
+
+Single-entity refs default to `DETACH`; collection refs default to `NONE`. Both defaults are kept for source compatibility with pre-junction releases — pick `CASCADE` or `RESTRICT` deliberately if you want engine-level enforcement.
+
+### Junction Table Layout
+
+For an entity declaring
+
+```kotlin
+@PersistenceMapping(name = "playlists")
+data class Playlist(
+    override val id: Int,
+    var name: String,
+    var trackIds: List<Int> = emptyList(),
+) : ReactiveEntityBase<Int, Playlist>() {
+    @Aggregate(onDelete = CascadeAction.CASCADE)
+    @Transient
+    val tracks by aggregateList<Int, Track> { trackIds }
+    // …
+}
+```
+
+KSP generates a `Playlist_Tracks_LirpJunctionTableDef` descriptor that materialises as a `playlist_tracks` table:
+
+| Column | Type | Notes |
+|---|---|---|
+| `parent_id` | (PK type of `Playlist`) | Composite PK component; FK → `playlists(id)` `ON DELETE CASCADE` |
+| `item_id` | (PK type of `Track`) | Composite PK component; FK → `tracks(id)` with the descriptor's `itemFkOnDelete` clause (`CASCADE` in this example) |
+| `position` | `Int` | Present **only for `aggregateList` / `mutableAggregateList`**. Drives the load-time ordering. Omitted entirely for set-shaped collections. |
+
+The parent-side FK is always `CASCADE` — junction rows are housekeeping. The item-side FK takes the `@Aggregate.onDelete` value.
+
+### Bulk Loading
+
+`SqlRepository.loadFromStore()` issues **one query per junction descriptor in addition to the entity SELECT**, never per-entity:
+
+1. `SELECT * FROM playlists` — load entities into the in-memory map.
+2. For each junction descriptor: `SELECT * FROM playlist_tracks ORDER BY parent_id, position` — group by `parent_id` in-process, then call `tableDef.applyJunctionRows(entity, descriptor, ids)` once per parent.
+
+The N+1 path is not exposed; LEFT JOIN against the parent table is also not used (Spike 008 measured both as worse than the two-query approach). Junction rows whose `parent_id` is not in the entity result set are skipped silently — once `installJunctionForeignKeys()` has run, the FK's `ON DELETE CASCADE` keeps that case from arising in practice.
+
+For entities without any `@Aggregate` collection refs, `loadFromStore()` issues a single entity SELECT and is unchanged in behaviour.
+
+### Junction-Row Synchronisation on Write
+
+`writePending` keeps junction rows in sync with the entity's collection state:
+
+- **`PendingInsert`** — after the parent INSERT, write one junction row per element of `accessor.idsOf(entity)`. Ordered collections include the positional index.
+- **`PendingUpdate`** — wholesale replace: `DELETE FROM playlist_tracks WHERE parent_id = ?` followed by re-inserting the current state. This is the simplest correct strategy for both ordered and unordered collections; it's measured-acceptable up to ~50 items per parent (Spike 008). Diff-and-patch optimisation is deferred.
+- **`PendingDelete`** — no explicit junction delete is issued; the parent-side FK's `ON DELETE CASCADE` reaps the rows.
+
+Junction-only mutations (e.g., adding a track to a playlist) flow through the entity's collection delegate. The next flush replaces the parent's junction rows; the parent's `@Version` is **not** bumped by junction-only changes. Optimistic locking on the parent is unaffected by junction churn.
+
+### Deferred FK Installation
+
+Junction tables are created during `SqlRepository.init()` **without** their FK constraints. This avoids a chicken-and-egg problem: the referenced item table is owned by a different `SqlRepository` that may not yet exist when the parent repository's init runs.
+
+Once every repository has been constructed, call `installJunctionForeignKeys()` on each parent-side repository (or once per repository in a startup hook):
+
+```kotlin
+val playlistRepo = PlaylistRepository(context)
+val trackRepo = TrackRepository(context)
+
+// All repositories now exist; install junction-table FK constraints
+playlistRepo.installJunctionForeignKeys()
+trackRepo.installJunctionForeignKeys()
+```
+
+The method is **idempotent** — calling it more than once is safe; duplicate-constraint errors from the underlying DDL are swallowed at debug log level.
+
+The same `installJunctionForeignKeys()` step is what materialises engine-level enforcement of `CASCADE` / `RESTRICT` / `SET NULL` on collection deletes; before it runs, the junction tables exist but the engine does not enforce the cascade. App-side cascade (in `RegistryBase`) continues to run regardless.
+
+### Fail-Loud Check on Hand-Written `SqlTableDef`
+
+`SqlRepository.init()` enforces a structural invariant: if `tableDef.junctionTableDefs.isNotEmpty()` then `tableDef.junctionAccessors` must be the same size. KSP-generated `_LirpTableDef` objects always satisfy this. Hand-written `SqlTableDef`s that declare junction descriptors without matching accessors throw `IllegalStateException` at construction time — no silent data divergence between the in-memory entity state and what gets written to the junction table.
+
+The error message names the offending table-def class and points at `@PersistenceMapping` as the recommended fix.
+
+### Dialect Notes
+
+| Dialect | Notes |
+|---|---|
+| PostgreSQL | All four cascade modes work as documented. Junction-table FKs install via `ALTER TABLE … ADD CONSTRAINT`. |
+| MySQL 8 | Same. Inline `column REFERENCES …` short syntax in `CREATE TABLE` is silently ignored by MySQL — LIRP uses explicit `CONSTRAINT FOREIGN KEY` clauses. |
+| MariaDB 11 | Same as MySQL 8. |
+| SQLite | FK enforcement requires `PRAGMA foreign_keys = ON` per connection; the SQLite dialect adapter sets this automatically. SQLite does not support `ALTER TABLE ADD CONSTRAINT`, so junction-table FKs are emitted inline at `CREATE TABLE` time and `installJunctionForeignKeys()` is a no-op for SQLite repositories (the constraints are already in place). |
 
 ---
 

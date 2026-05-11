@@ -160,6 +160,188 @@ repo.query {
 
 ---
 
+## Cross-Aggregate Queries (`via`)
+
+The `via` family of operators pivots a foreign-key property on the parent entity into a related child `Registry`, letting a query filter parents by predicates evaluated against their referenced children. The pivot does not produce SQL `JOIN`s — children are resolved through their registry, so the query reads through whatever persistence backend each repository is configured with (volatile, JSON, or SQL) and respects the in-memory-first read contract.
+
+### When to use `via`
+
+| Situation | Use `via` | Use something else |
+|---|---|---|
+| Filter parents by attributes on their referenced children | Yes | — |
+| Join two repositories at the SQL layer | — | Raw SQL via `lirp-sql` Exposed transactions |
+| Aggregate child counts / sums | — | Project to a list, aggregate in Kotlin |
+| Walk a graph deeper than 3 hops | — | Denormalise into the parent, or split into two queries |
+
+The `via` operators are designed for the common case in DDD aggregates: filter `Order` by attributes of its `Customer`, filter `Playlist` by attributes of its `Track`s, filter `Invoice` by whether any of its `LineItem`s match a condition. They are not a substitute for general-purpose joins or aggregations.
+
+### Reference shapes
+
+A `via` pivot depends on the shape of the foreign-key property on the parent:
+
+| Parent property | Child step | Terminal operators |
+|---|---|---|
+| `KProperty1<TParent, K?>` (single id, nullable) | `ViaSingleStep` | `where { ... }` |
+| `KProperty1<TParent, Collection<K>>` (list, set, etc.) | `ViaCollectionStep` | `anyMatch { ... }`, `allMatch { ... }`, `noneMatch { ... }` |
+
+The compiler resolves the right pivot based on the property's return type. `K` must be `Comparable<K>` and must match the child registry's key type.
+
+```kotlin
+data class Order(val id: Long, val customerId: Long?, val itemIds: List<Long>, ...) : IdentifiableEntity<Long>
+data class Customer(val id: Long, val city: String, ...) : IdentifiableEntity<Long>
+data class LineItem(val id: Long, val price: Double, ...) : IdentifiableEntity<Long>
+
+val customers: Registry<Long, Customer> = ...
+val items: Registry<Long, LineItem> = ...
+
+// Single-entity reference — exactly one child or none
+orders.query {
+    where { Order::customerId via customers where { Customer::city eq "Berlin" } }
+}
+
+// Collection reference — zero, one, or many children
+orders.query {
+    where { Order::itemIds via items anyMatch { LineItem::price gt 100.0 } }
+}
+```
+
+### Terminal operators
+
+| Operator | Semantics on collection refs | Empty-collection result | Null-id result (single refs) |
+|---|---|---|---|
+| `anyMatch { p }` | at least one resolved child satisfies `p` | `false` | — |
+| `allMatch { p }` | every resolved child satisfies `p` | `true` (vacuously) | — |
+| `noneMatch { p }` | no resolved child satisfies `p` | `true` (vacuously) | — |
+| `where { p }` (single ref) | the referenced child satisfies `p` | — | `false` |
+
+Children whose ids do not resolve in the child registry (i.e. `findById` returns empty) are treated as non-matching for `anyMatch` and as matching for `allMatch` — these match Kotlin standard-library collection semantics on `Collection.any` / `Collection.all`.
+
+### Composition
+
+`Via*` predicates are plain `Predicate<TParent>` values, so they compose with the leaf operators and with `and` / `or` / `!` exactly like any other predicate:
+
+```kotlin
+orders.query {
+    where {
+        (Order::status eq Status.OPEN) and
+            (Order::customerId via customers where { Customer::city eq "Berlin" }) and
+            (Order::itemIds via items anyMatch { LineItem::price gt 100.0 })
+    }
+}
+
+// Multi-arm OR across via and non-via predicates
+orders.query {
+    where {
+        (Order::priority gt 8) or
+            (Order::customerId via customers where { Customer::tier eq Tier.GOLD })
+    }
+}
+```
+
+Internally, the planner normalises predicates by lifting `Via*` nodes out of `Or` arms with a union (deduplicated) and across `And` arms by intersecting result sets, which preserves correctness while letting hybrid `And(NonVia, Via*)` predicates pick up the planner's regular `INDEX_ONLY` / `INDEX_THEN_FILTER` routing for the non-`Via` arm.
+
+### Planner strategies for `via`
+
+For a top-level single-`Via*` arm, the planner picks one of two strategies per query based on a fresh cardinality sample (it does not cache the choice — data shifts between queries are respected):
+
+| Strategy | Selected when | Behaviour |
+|---|---|---|
+| `PER_PARENT_LOOP` | parents are few, or child predicate is unselective | iterate parents, call `parentProp.get(parent)`, resolve children via `findById`, evaluate child predicate |
+| `HASH_JOIN` | the child predicate is selective enough that the matching child set is small | evaluate the child predicate once over `childRegistry`, build a `Set<K>` of matching child ids, then scan parents and intersect with `parentProp.get(parent)` |
+
+The crossover point is roughly `matchingChildCount < parentSize × avgRefsPerParent` and is computed from a sample of up to 100 parents. Empty parent registries always fall back to `PER_PARENT_LOOP`. Multi-`Via*` compound arms always use `PER_PARENT_LOOP` (hash-join is only safe for a single pivot).
+
+### Live-read invariant and DETACH
+
+Every `Via*` predicate re-reads the parent's foreign-key property on every `matches()` invocation — there is no snapshot taken at construction. This is the contract that makes `@Aggregate(onDelete = DETACH)` work transparently across cross-aggregate queries:
+
+```kotlin
+val before = playlists.query {
+    where { Playlist::trackIds via tracks anyMatch { Track::price gt 100.0 } }
+}.toList()
+
+tracks.remove(expensiveTrack)  // DETACH cascade reconciles parent.trackIds
+
+val after = playlists.query {
+    where { Playlist::trackIds via tracks anyMatch { Track::price gt 100.0 } }
+}.toList()
+// `after` reflects the post-DETACH state immediately — no cache invalidation required
+```
+
+The live-read also holds **mid-iteration**: a parent's foreign-key collection mutated between two yields of the same lazy `Sequence<TParent>` is observed on the next yield without re-running the planner.
+
+### Depth limit
+
+`Via*` chains are guarded by a runtime depth-3 limit, enforced at predicate construction:
+
+```kotlin
+// OK — depth 1
+Order::customerId via customers where { Customer::city eq "Berlin" }
+
+// OK — depth 2 (one Via* inside another)
+Playlist::trackIds via tracks anyMatch {
+    Track::albumId via albums where { Album::genre eq "jazz" }
+}
+
+// Fails at construction time — depth 4 exceeds MAX_VIA_DEPTH=3
+playlists.trackIds via tracks anyMatch {
+    Track::albumId via albums where {
+        Album::labelId via labels where {
+            Label::countryId via countries where { Country::iso eq "DE" }
+        }
+    }
+}
+```
+
+Deeper chains are intentionally rejected: their evaluation cost grows multiplicatively with each pivot, and a deeper graph is usually a sign that the model should denormalise (project a child attribute onto the parent) or that the query should be split into two phases with intermediate Kotlin processing.
+
+### Empty / null edge cases at a glance
+
+```kotlin
+// Empty trackIds list — anyMatch is false, allMatch and noneMatch are true (vacuously)
+val emptyPlaylist = Playlist(id = 1, trackIds = emptyList())
+
+playlists.query { where { Playlist::trackIds via tracks anyMatch { ... } } }
+    .toList()  // does NOT contain emptyPlaylist
+
+playlists.query { where { Playlist::trackIds via tracks allMatch { ... } } }
+    .toList()  // CONTAINS emptyPlaylist (vacuous true)
+
+// Null customerId — where is false
+val anonymousOrder = Order(id = 1, customerId = null, ...)
+orders.query { where { Order::customerId via customers where { ... } } }
+    .toList()  // does NOT contain anonymousOrder
+
+// Stale id pointing at a removed child — treated as non-matching
+val danglingOrder = Order(id = 2, customerId = 999L, ...)  // customer 999 removed
+orders.query { where { Order::customerId via customers where { Customer::city eq "Berlin" } } }
+    .toList()  // does NOT contain danglingOrder
+```
+
+### Java interop
+
+The `via` infix operators are Kotlin-only. Java consumers should resolve children through the child `Repository` directly and filter parents with the existing `Repository.search(Predicate)`:
+
+```java
+Set<Long> berlinCustomerIds = customers.search(c -> "Berlin".equals(c.getCity()))
+    .stream().map(Customer::getId).collect(Collectors.toSet());
+
+Set<Order> berlinOrders = orders.search(o ->
+    o.getCustomerId() != null && berlinCustomerIds.contains(o.getCustomerId())
+);
+```
+
+This is the same shape the `HASH_JOIN` strategy uses internally — it just doesn't get the live-read invariant for free.
+
+### Limitations specific to `via`
+
+- Single repository per pivot — `via` cannot pivot to a query result; the right-hand side must be a `Registry` instance
+- Children must implement `IdentifiableEntity<K>` and live in a single registry; sharded child stores are out of scope
+- Cardinality sampling caps at 100 parents and reads the live `childRegistry.findById`; for very large registries the sample cost dominates short queries, in which case `PER_PARENT_LOOP` is usually the right manual choice (issue a follow-up if you need a planner hint API)
+- `Via*` predicates inside `Or` arms expand by union and inside `And` arms by intersection at planning time — extremely wide disjunctions may produce large intermediate sets; prefer a denormalised `@Indexed` field when the disjunction is hot-path
+
+---
+
 ## Event Emission
 
 By default, `query { }` does **not** emit `READ` events. When `activateEvents(READ)` is active, a `StandardCrudEvent.Read` fires on **every** terminal operation:
@@ -191,15 +373,17 @@ A future phase may add KSP-generated static accessor classes (e.g., `Product_`) 
 
 ## Limitations
 
-- **Single repository only** — no cross-repository joins or subqueries
+- **Single repository per pivot** — `via` can chain across repositories but cannot join two queries' result sets; raw cross-repo joins should be handled at the SQL level
 - **No SQL aggregations** — `GROUP BY`, `SUM`, `AVG`, etc. are not supported; use raw SQL for analytics
-- **In-memory evaluation** — all filtering and sorting happens in the JVM; the Query DSL does not generate SQL
+- **In-memory evaluation** — all filtering, sorting, and `via` resolution happens in the JVM; the Query DSL does not generate SQL
 - **`OR` / `NOT` conservative fallback** — these always use `SCAN_ONLY` or `INDEX_THEN_FILTER` even when children contain indexed equalities
+- **`via` depth limited to 3** — deeper chains are rejected at predicate construction; denormalise or split the query
 
 ---
 
 ## Related Pages
 
 - [Core Concepts](Core-Concepts) — reactive entities and events
+- [DDD & Aggregates](DDD-and-Aggregates) — `@Aggregate`, cascade modes, and the foreign-key shapes that `via` pivots on
 - [SQL Persistence](SQL-Persistence) — `SqlRepository` configuration and behaviour
 - [Performance Benchmarks](Performance-Benchmarks) — query throughput numbers

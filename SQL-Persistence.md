@@ -180,6 +180,79 @@ Properties with types outside this list trigger a KSP error at compile time — 
 
 > Declaring an entity with `UUID` as its ID type, and the trade-offs vs `Int`/`Long`, are covered in [Core Concepts — Entity ID Types](Core-Concepts#entity-id-types).
 
+### UUID storage across dialects
+
+LIRP's `ColumnType.UuidType` maps to different on-disk representations depending on the SQL dialect. Raw-JDBC consumers such as migration scripts, reporting tools, or manual SQL consoles should use the symmetric helpers shipped by `lirp-sql` so they bind and read the same representation that `SqlRepository` manages.
+
+| Dialect | Storage | Bind | Read |
+|---------|---------|------|------|
+| H2 | native UUID | `setObject(i, uuid)` | `getObject(c, UUID::class.java)` |
+| PostgreSQL | native UUID | `setObject(i, uuid)` | `getObject(c, UUID::class.java)` |
+| MySQL | `BINARY(16)` | `setBytes(i, bigEndianBytes)` | `getBytes(c)` |
+| MariaDB | `BINARY(16)` | `setBytes(i, bigEndianBytes)` | `getBytes(c)` |
+| SQLite | `BLOB(16)` | `setBytes(i, bigEndianBytes)` | `getBytes(c)` |
+
+#### Recommended: bindUuid and readUuid
+
+Use `bindUuid` and `readUuid` from `net.transgressoft.lirp.persistence.sql` when reaching around Exposed with raw JDBC.
+
+```kotlin
+import net.transgressoft.lirp.persistence.sql.bindUuid
+import net.transgressoft.lirp.persistence.sql.readUuid
+
+val uuid = UUID.randomUUID()
+
+dataSource.connection.use { conn ->
+    conn.prepareStatement("INSERT INTO entity (id, name) VALUES (?, ?)").use { ps ->
+        ps.bindUuid(1, uuid, conn)
+        ps.setString(2, "example")
+        ps.executeUpdate()
+    }
+
+    conn.prepareStatement("SELECT id FROM entity WHERE id = ?").use { ps ->
+        ps.bindUuid(1, uuid, conn)
+        ps.executeQuery().use { rs ->
+            if (rs.next()) {
+                val id = rs.readUuid(1, conn)
+                val sameId = rs.readUuid("id", conn)
+            }
+        }
+    }
+}
+```
+
+#### Footgun: setString silently misses on byte-backed dialects
+
+Issue #161 surfaced this through SQLite: SQLite stores `ColumnType.UuidType` as a 16-byte BLOB, and SQLite type-affinity rules do not coerce TEXT to BLOB during `=` comparison. The same raw-JDBC pattern is unsafe for the `BINARY(16)` storage used by MySQL and MariaDB. `UPDATE ... WHERE id = ?` with `ps.setString(2, uuid.toString())` can therefore return `executeUpdate() == 0` with no `SQLException` on byte-backed dialects.
+
+Bad:
+
+```kotlin
+conn.prepareStatement("UPDATE entity SET name = ? WHERE id = ?").use { ps ->
+    ps.setString(1, "renamed")
+    ps.setString(2, uuid.toString())
+    ps.executeUpdate() // Byte-backed dialects: 0 rows, no exception
+}
+```
+
+Good:
+
+```kotlin
+conn.prepareStatement("UPDATE entity SET name = ? WHERE id = ?").use { ps ->
+    ps.setString(1, "renamed")
+    ps.bindUuid(2, uuid, conn)
+    ps.executeUpdate() // 1 row on supported dialects
+}
+```
+
+#### Why we keep the per-dialect representation
+
+Normalizing every UUID column to `TEXT(36)` would be a breaking storage change for existing SQL repositories and would give up native UUID / binary storage where the database already supports it. The helper pair keeps the current storage efficient while giving raw-JDBC consumers one portable API.
+
+If you have evidence this should be revisited, open an issue on https://github.com/octaviospain/lirp.
+
+The same contract is documented in the `ColumnType.UuidType` KDoc in `lirp-api` and the `SqliteRepository` KDoc in `lirp-sql`.
+
 ---
 
 ## Repository Configuration

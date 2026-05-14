@@ -281,6 +281,59 @@ val repo = SqlRepository<Int, Product>(
 // HikariCP pool created and owned by the repository; closed on repo.close()
 ```
 
+### Credential handling
+
+JDBC URLs are secrets-bearing. Treat them like passwords, not like configuration.
+
+1. **Never log a raw JDBC URL in production.** Passwords commonly appear in:
+   - the userinfo segment, e.g. `jdbc:postgresql://user:pwd@host:5432/db`;
+   - query parameters, e.g. `?password=...` (PostgreSQL, MySQL, MariaDB, SQLite URI form);
+   - H2 semicolon properties, e.g. `;PASSWORD=...`.
+
+   JDBC URLs are routinely held in connection-pool metrics labels, HikariCP DEBUG logs, and
+   exception stack traces. All of these must be sanitised before being forwarded off-host
+   (centralised log aggregation, error-tracking SaaS, support bundles).
+
+2. **Inject credentials via environment variables.** Recommended variable names:
+
+   - `JDBC_URL` — the dialect-specific URL with **no** embedded password.
+   - `DB_USER` — the username.
+   - `DB_PASSWORD` — the password.
+
+   Build the repository using the three-argument `connect` overload so the password never
+   appears inside the URL string:
+
+   ```kotlin
+   @LirpRepository
+   class AlbumRepository(context: LirpContext) :
+       SqlRepository<Int, Album>(
+           context,
+           Album_LirpTableDef,
+           url = System.getenv("JDBC_URL")
+               ?: error("JDBC_URL not set"),
+           username = System.getenv("DB_USER"),
+           password = System.getenv("DB_PASSWORD"),
+       )
+   ```
+
+   Avoid committing credentials to source control or embedding them in URL string literals.
+
+3. **Sanitise any diagnostic logging that must include the URL.** Route it through
+   `net.transgressoft.lirp.persistence.sql.ConnectionUrlSanitizer.sanitize(url)`. The utility
+   masks the password value with `****` across every dialect LIRP supports (PostgreSQL, MySQL,
+   MariaDB, SQLite, H2) and preserves everything else byte-for-byte so the URL remains useful
+   for diagnosis:
+
+   ```kotlin
+   import net.transgressoft.lirp.persistence.sql.ConnectionUrlSanitizer
+
+   logger.info { "Connecting to ${ConnectionUrlSanitizer.sanitize(jdbcUrl)}" }
+   ```
+
+   The sanitizer handles userinfo, query-string `password=`, and H2 `;PASSWORD=` surfaces
+   (case-insensitive); URL-encoded password values are replaced wholesale. Malformed input is
+   returned verbatim — the utility never throws.
+
 ---
 
 ## CRUD Operations
@@ -471,6 +524,24 @@ The error message names the offending table-def class and points at `@Persistenc
 | MySQL 8 | Same. Inline `column REFERENCES …` short syntax in `CREATE TABLE` is silently ignored by MySQL — LIRP uses explicit `CONSTRAINT FOREIGN KEY` clauses. |
 | MariaDB 11 | Same as MySQL 8. |
 | SQLite | FK enforcement requires `PRAGMA foreign_keys = ON` per connection; the SQLite dialect adapter sets this automatically. SQLite does not support `ALTER TABLE ADD CONSTRAINT`, so junction-table FKs are emitted inline at `CREATE TABLE` time and `installJunctionForeignKeys()` is a no-op for SQLite repositories (the constraints are already in place). |
+
+> **SQLite foreign-key enforcement is per-connection.**
+>
+> LIRP enables FK enforcement on the HikariCP connection pool it manages by setting
+> `connectionInitSql = "PRAGMA foreign_keys = ON"` (see `SqliteRepository`). This guarantees
+> that every connection vended by LIRP's pool enforces FK constraints.
+>
+> SQLite applies the PRAGMA **per connection**, so any connection opened **outside** LIRP's
+> pool will NOT enforce FKs unless the consumer issues `PRAGMA foreign_keys = ON` on it
+> themselves. This affects:
+>
+> - direct `DriverManager.getConnection(...)` calls against the same database file;
+> - external CLI tools (`sqlite3`, database explorers, migration scripts);
+> - other application code that opens its own SQLite connection alongside LIRP.
+>
+> LIRP's cascade semantics (`CascadeAction.CASCADE`, `RESTRICT`, `DETACH`) depend on the
+> LIRP-owned connection path. If you mix LIRP with a parallel non-LIRP SQLite consumer,
+> ensure that consumer also enables `PRAGMA foreign_keys = ON` to keep behaviour consistent.
 
 ---
 

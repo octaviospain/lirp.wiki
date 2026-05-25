@@ -176,9 +176,107 @@ KSP generates `{ClassName}_LirpTableDef` for each annotated entity. The generate
 | `java.math.BigDecimal` | `ColumnType.DecimalType(precision, scale)` |
 | Any `enum class` | `ColumnType.EnumType(fqn)` |
 
-Properties with types outside this list trigger a KSP error at compile time — no silent schema mismatches at runtime.
+Properties with types outside this list trigger a KSP error at compile time — no silent schema mismatches at runtime. Domain types not in the table above (`java.nio.file.Path`, `java.time.Duration`, custom value wrappers) can still be persisted by routing them through a [custom column converter](#custom-column-converters).
 
 > Declaring an entity with `UUID` as its ID type, and the trade-offs vs `Int`/`Long`, are covered in [Core Concepts — Entity ID Types](Core-Concepts#entity-id-types).
+
+### Custom column converters
+
+When a property's Kotlin type is not directly representable in the table above, declare a `ColumnConverter<D, S>` `object` that maps the entity-facing domain type `D` to a persistence-facing scalar `S`, and reference it from `@PersistenceProperty(converter = …)`. The KSP processor walks the converter's supertype to derive the column shape from `sqlType` and emits symmetric `fromRow` / `toParams` code that routes values through `toSql` / `fromSql`. Implementations are required to be Kotlin `object` declarations so generated code can reference them as singletons without instantiation.
+
+```kotlin
+package net.transgressoft.lirp.persistence
+
+interface ColumnConverter<D, S : Any> {
+    val sqlType: ColumnType
+    fun toSql(value: D): S
+    fun fromSql(raw: S): D
+}
+```
+
+#### Worked example
+
+```kotlin
+import java.net.URI
+import java.nio.file.Path
+import java.nio.file.Paths
+import java.time.Duration
+
+object PathConverter : ColumnConverter<Path, String> {
+    override val sqlType = ColumnType.TextType
+    override fun toSql(value: Path): String = value.toUri().toString()
+    override fun fromSql(raw: String): Path = Paths.get(URI(raw))
+}
+
+object DurationConverter : ColumnConverter<Duration, String> {
+    override val sqlType = ColumnType.TextType
+    override fun toSql(value: Duration): String = value.toString()      // ISO-8601: "PT10M30S"
+    override fun fromSql(raw: String): Duration = Duration.parse(raw)
+}
+
+@PersistenceMapping
+data class AudioItem(
+    override val id: Int,
+    @PersistenceProperty(converter = PathConverter::class) val path: Path,
+    @PersistenceProperty(converter = PathConverter::class) val backupPath: Path?,   // nullable round-trips end-to-end
+    @PersistenceProperty(converter = DurationConverter::class) val length: Duration
+) : ReactiveEntityBase<Int, AudioItem>()
+```
+
+`SqlRepository<Int, AudioItem>` now reads and writes `Path` and `Duration` values transparently. Nullable converter-routed columns store / restore `null` exactly like any other nullable column.
+
+#### Supported `S` types
+
+`S` must resolve to one of the persistence-facing primitives the column-type machinery recognises:
+
+| `S` | Backing `ColumnType` (base, before any hint refinement) |
+|-----|---------------------------------------------------------|
+| `kotlin.String` | `ColumnType.TextType` |
+| `kotlin.Int`, `kotlin.Short`, `kotlin.Byte` | `ColumnType.IntType` |
+| `kotlin.Long` | `ColumnType.LongType` |
+| `kotlin.Boolean` | `ColumnType.BooleanType` |
+| `kotlin.Double`, `kotlin.Float` | `ColumnType.DoubleType` |
+| `java.math.BigDecimal` | `ColumnType.DecimalType(p, s)` (precision/scale come from the converter's `sqlType`) |
+| `java.util.UUID` | `ColumnType.UuidType` |
+| `java.time.LocalDate` | `ColumnType.DateType` |
+| `java.time.LocalDateTime` | `ColumnType.DateTimeType` |
+
+An `S` outside this list fails KSP at compile time with the offending FQN and the supported list — no silent runtime `ClassCastException`.
+
+#### Hint refinement
+
+`@PersistenceProperty(length = N)`, `precision`, `scale`, and `type` hints **refine** the converter's `sqlType` when the underlying base supports it:
+
+| Base `sqlType` from the converter | Hint set | Resulting column type |
+|-----------------------------------|----------|-----------------------|
+| `TextType` | `length = N` | `VarcharType(N)` |
+| `IntType` / `LongType` / `DoubleType` / `DecimalType(_, _)` | `precision = p`, `scale = s` | `DecimalType(p, s)` (overrides the converter's declared precision/scale, if any) |
+| any | `type = "JSONB"` (or any non-empty type hint) | explicit override wins; the converter's `sqlType` is ignored |
+
+Refinements that don't apply to the base (`length` on `IntType`, `precision` on `BooleanType`, etc.) fail KSP with a property-FQN-bearing message — one converter object can serve multiple column shapes without forcing a typed-subclass-per-length pattern, but contradictory hints surface as build errors instead of silent drops.
+
+#### Where converters cannot be applied
+
+Converters apply only to scalar `@PersistenceProperty` fields. KSP rejects converters on:
+
+- The primary key column (`override val id` or any column resolved as PK) — domain-typed IDs are out of scope.
+- `@Version` columns — optimistic locking requires the canonical numeric scalar type.
+- `@Aggregate` single-ref FK scalar columns — the FK column type is dictated by the referenced entity's primary-key type.
+
+Each rejection emits a distinct KSP error naming the offending property FQN.
+
+#### KSP-time validation
+
+In addition to the target restrictions above, the processor verifies at compile time that:
+
+- The class referenced by `converter = ...` is a Kotlin `object` (not a regular class, abstract class, sealed parent, or interface).
+- The `S` type parameter resolves to one of the primitives listed above.
+
+Both failures surface as `logger.error()` diagnostics that name the converter FQN and the property FQN, so mistakes are caught before any row is read.
+
+#### JSON persistence
+
+`ColumnConverter` is currently consumed by the SQL persistence path only. JSON-backed entities (`JsonFileRepository`) continue to rely on `kotlinx.serialization` (`KSerializer<T>`) for non-scalar fields — a converter declared on an entity that is also persisted to JSON will not automatically apply to the JSON round-trip until a consumer-supplied `KSerializer` is provided for the same domain type.
 
 ### UUID storage across dialects
 

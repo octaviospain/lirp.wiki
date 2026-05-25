@@ -137,10 +137,12 @@ data class CatalogProduct(
 | Annotation | Placed on | Purpose |
 |------------|-----------|---------|
 | `@PersistenceMapping` | Class | Declares the persistence target (table name). When `name` is empty, KSP derives snake_case from class name. |
-| `@PersistenceProperty` | Property | Configures column name, length, precision, scale, or SQL type override. |
+| `@PersistenceProperty` | Property | Configures column name, length, precision, scale, SQL type override, or [custom converter](#custom-column-converters). |
 | `@PersistenceIgnore` | Property | Excludes the property from KSP-generated table descriptors. |
+| `@Embeddable` | Class | Marks a `data class` as a [value object flattened](#embeddable-value-objects) into prefixed columns of its containing entity's table. |
+| `@Embedded(prefix)` | Constructor `val` parameter | Marks the embedding point for an `@Embeddable` value object. Default prefix is the property name in snake_case + `_`. |
 
-All three annotations use `AnnotationRetention.BINARY` — stored in the class file for KSP, invisible to Java runtime reflection.
+All five annotations use `AnnotationRetention.BINARY` — stored in the class file for KSP, invisible to Java runtime reflection.
 
 ### Generated Table Descriptors
 
@@ -277,6 +279,158 @@ Both failures surface as `logger.error()` diagnostics that name the converter FQ
 #### JSON persistence
 
 `ColumnConverter` is currently consumed by the SQL persistence path only. JSON-backed entities (`JsonFileRepository`) continue to rely on `kotlinx.serialization` (`KSerializer<T>`) for non-scalar fields — a converter declared on an entity that is also persisted to JSON will not automatically apply to the JSON round-trip until a consumer-supplied `KSerializer` is provided for the same domain type.
+
+### Embeddable value objects
+
+Structured value objects that own no identity of their own (`Artist(name, countryCode)`, `Album(title, performer, year, label)`, addresses, monetary amounts, …) can be persisted by **flattening their scalar fields into prefixed columns** of the containing entity's table, following the Hibernate `@Embeddable` / JPA `@Embedded` convention. No junction table, no FK round-trip — just plain columns.
+
+Two annotations drive the feature:
+
+```kotlin
+package net.transgressoft.lirp.persistence
+
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.BINARY)
+annotation class Embeddable
+
+@Target(AnnotationTarget.PROPERTY, AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.BINARY)
+annotation class Embedded(val prefix: String = "")
+```
+
+`@Embeddable` marks the value-object class; `@Embedded` marks the embedding point on a parent `@PersistenceMapping` entity (or on another `@Embeddable` for recursive nesting).
+
+#### Worked example
+
+```kotlin
+@Embeddable
+data class Artist(val name: String, val countryCode: String)
+
+@Embeddable
+data class Label(val name: String, val countryCode: String)
+
+@Embeddable
+data class Album(
+    val title: String,
+    @Embedded val performer: Artist,
+    val isCompilation: Boolean,
+    val year: Short?,
+    @Embedded val label: Label
+)
+
+@PersistenceMapping
+class CatalogItem(
+    override val id: Long,
+    var title: String,
+    @Embedded val album: Album
+) : ReactiveEntityBase<Long, CatalogItem>() {
+    override val uniqueId get() = "catalog-$id"
+    override fun clone() = CatalogItem(id, title, album)
+}
+```
+
+KSP generates a `catalog_item` table with the following flattened columns (default prefix derivation: `${propertyNameSnakeCase}_`):
+
+| Column | Source |
+|--------|--------|
+| `id` | `CatalogItem.id` |
+| `title` | `CatalogItem.title` |
+| `album_title` | `Album.title` |
+| `album_performer_name` | `Album.performer.name` |
+| `album_performer_country_code` | `Album.performer.countryCode` |
+| `album_is_compilation` | `Album.isCompilation` |
+| `album_year` | `Album.year` (nullable) |
+| `album_label_name` | `Album.label.name` |
+| `album_label_country_code` | `Album.label.countryCode` |
+
+Round-tripping a `CatalogItem` reconstructs the nested `Album` (with its nested `Artist` / `Label`) through positional constructor calls — generated `fromRow` reads each scalar leaf and assembles the value-object tree bottom-up. Equality on `data class`es makes round-trip assertions trivial.
+
+#### Default vs explicit prefix
+
+When `@Embedded` is used without arguments, the prefix is the property name in snake_case, with a trailing `_`:
+
+- `@Embedded val albumArtist: Artist` → columns `album_artist_name`, `album_artist_country_code`
+- `@Embedded val artist: Artist` → columns `artist_name`, `artist_country_code`
+
+Explicit non-empty prefixes override the default verbatim:
+
+```kotlin
+@PersistenceMapping
+class Track(
+    override val id: Long,
+    @Embedded(prefix = "main_") val primary: Artist,         // main_name, main_country_code
+    @Embedded(prefix = "feat_") val featured: Artist         // feat_name, feat_country_code
+) : ReactiveEntityBase<Long, Track>()
+```
+
+Setting `prefix = ""` is equivalent to omitting the argument — the auto-derived prefix is used.
+
+#### Recursive nesting
+
+`@Embeddable` types can themselves `@Embed` other `@Embeddable` types to arbitrary depth. Prefixes concatenate top-down:
+
+```kotlin
+@Embeddable data class Leaf(val value: String)
+@Embeddable data class Mid(@Embedded val leaf: Leaf)
+@Embeddable data class Top(@Embedded val mid: Mid)
+
+@PersistenceMapping
+class ThreeLevel(
+    override val id: Long,
+    @Embedded val top: Top
+) : ReactiveEntityBase<Long, ThreeLevel>()
+```
+
+Generates a single column `top_mid_leaf_value`.
+
+#### Composition with `@PersistenceProperty(converter = …)`
+
+Scalar leaves inside an `@Embeddable` may carry `@PersistenceProperty(converter = …)`. The converter mechanism (including hint refinement, `S`-type validation, and the `object`-singleton requirement) applies identically to embedded leaves:
+
+```kotlin
+@Embeddable
+data class Media(
+    val name: String,
+    @PersistenceProperty(converter = PathConverter::class) val path: Path
+)
+
+@PersistenceMapping
+class MediaEntity(
+    override val id: Long,
+    @Embedded val media: Media
+) : ReactiveEntityBase<Long, MediaEntity>()
+```
+
+Generates `media_name TEXT` and `media_path TEXT` (the `path` column type comes from `PathConverter.sqlType`, prefixed by `media_`).
+
+#### Constraints and validation
+
+`@Embeddable` is intentionally constrained for v1. KSP enforces these at compile time:
+
+| Rule | Diagnostic |
+|------|-----------|
+| `@Embeddable` must be a concrete `data class` with a primary constructor. | `@Embeddable must be a concrete data class` (covers non-`data class` declarations, abstract / sealed / interface / object, and missing primary constructor). |
+| `@Embedded` must reference an `@Embeddable` type. | `@Embedded property must reference an @Embeddable type` |
+| `@Embedded` must reference a class. | `@Embedded property must reference a class` (rejects type aliases, generic parameters, etc.). |
+| `@Embedded` must be a primary-constructor `val` parameter. | `@Embedded must be on a val constructor parameter` / `@Embedded must be on a primary-constructor parameter (found body-declared property)`. |
+| Flattened column names must be globally unique within the `@PersistenceMapping` entity table. | `Column name collision: 'X' is produced by multiple properties: …` — the diagnostic prints the full entity-rooted access path for every colliding property (e.g. `home.street` vs `work.street`), checked transitively across all nesting levels. |
+
+The collision check is the safety net for sibling `@Embedded` properties that share the same value-object type without disambiguating prefixes — use explicit `prefix = "home_"` / `prefix = "work_"` to keep them distinct.
+
+#### Out of scope (v1)
+
+These are deferred to follow-up work and are **not** supported:
+
+- **Nullable `@Embedded` value objects** (e.g. `@Embedded val maybe: Address?` with the Hibernate "all flattened columns null ⇒ the embedded is null" convention).
+- **`@Indexed` propagation** to flattened columns.
+- **Polymorphic `@Embeddable`** via `@DiscriminatorColumn` (`SINGLE_TABLE` strategy).
+- A targeted diagnostic for an `@Embeddable` class that is never consumed by any `@Embedded` property.
+
+Scalar leaves *inside* an `@Embeddable` may still be nullable themselves (`val year: Short?` in the worked example) — only the embedded composite is required to be non-null in v1.
+
+#### JSON persistence
+
+Like `ColumnConverter`, `@Embeddable` / `@Embedded` is currently consumed by the SQL persistence path only. JSON-backed entities (`JsonFileRepository`) continue to rely on `kotlinx.serialization` — `@Embeddable` `data class`es serialise transparently as nested JSON objects when the parent entity has `@Serializable` applied, so no JSON-side annotation is required.
 
 ### UUID storage across dialects
 

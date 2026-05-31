@@ -141,8 +141,9 @@ data class CatalogProduct(
 | `@PersistenceIgnore` | Property | Excludes the property from KSP-generated table descriptors. |
 | `@Embeddable` | Class | Marks a `data class` as a [value object flattened](#embeddable-value-objects) into prefixed columns of its containing entity's table. |
 | `@Embedded(prefix)` | Constructor `val` parameter | Marks the embedding point for an `@Embeddable` value object. Default prefix is the property name in snake_case + `_`. |
+| `@ElementCollection(elementConverter)` | Property | Persists a `List<E>` or `Set<E>` of [value elements](#element-collections) as a single JSON-array `TEXT` column. |
 
-All five annotations use `AnnotationRetention.BINARY` — stored in the class file for KSP, invisible to Java runtime reflection.
+All annotations use `AnnotationRetention.BINARY` — stored in the class file for KSP, invisible to Java runtime reflection.
 
 ### Generated Table Descriptors
 
@@ -431,6 +432,106 @@ Scalar leaves *inside* an `@Embeddable` may still be nullable themselves (`val y
 #### JSON persistence
 
 Like `ColumnConverter`, `@Embeddable` / `@Embedded` is currently consumed by the SQL persistence path only. JSON-backed entities (`JsonFileRepository`) continue to rely on `kotlinx.serialization` — `@Embeddable` `data class`es serialise transparently as nested JSON objects when the parent entity has `@Serializable` applied, so no JSON-side annotation is required.
+
+### Element collections
+
+`@ElementCollection` persists a bounded collection of *value elements* — elements that have no
+independent identity (unlike `@Aggregate` references, which warrant junction tables and foreign-key
+semantics). The collection is stored as a single JSON-array `TEXT` column on the entity's own table,
+with each element routed through a consumer-supplied [`ColumnConverter`](#custom-column-converters).
+
+```kotlin
+@JvmInline
+value class Genre(val name: String)
+
+object GenreConverter : ColumnConverter<Genre, String> {
+    override val sqlType = ColumnType.TextType
+    override fun toSql(value: Genre) = value.name
+    override fun fromSql(raw: String) = Genre(raw)
+}
+
+@PersistenceMapping
+data class AudioItem(
+    override val id: Int,
+    @ElementCollection(elementConverter = GenreConverter::class)
+    val genres: Set<Genre> = emptySet()
+) : ReactiveEntityBase<Int, AudioItem>() {
+    override val uniqueId get() = "$id"
+    override fun clone() = copy()
+}
+```
+
+KSP generates a single `genres TEXT NOT NULL` column. On write, the collection is encoded as a JSON
+array of the converter's scalar `S` representation (`["rock","jazz"]`); on read it is decoded and
+mapped back through `fromSql`. The empty collection round-trips as the literal `[]` — the column is
+never `NULL`.
+
+#### Supported declaration forms
+
+`@ElementCollection` accepts any writable target:
+
+- **Constructor parameter** (`val` or `var`) — populated via the entity's primary constructor.
+- **Body-declared reactive property** — `var x: List<E> by reactiveProperty(initial)`, the canonical
+  reactive-entity idiom. Populated via the property setter on row reload, the same path scalar
+  reactive properties use.
+
+A body-declared read-only `val` is **not** supported — the generated `fromRow` must reassign the
+field after construction, which a `val` cannot support, so KSP rejects it with a targeted
+diagnostic. Use a constructor parameter or a reactive `var` instead.
+
+```kotlin
+@PersistenceMapping
+class Track(id: Int) : ReactiveEntityBase<Int, Track>() {
+    override val id: Int by reactiveProperty(id)
+
+    @ElementCollection(elementConverter = GenreConverter::class)
+    var genres: Set<Genre> by reactiveProperty(emptySet())
+
+    override val uniqueId get() = "$id"
+    override fun clone() = Track(id).also { it.genres = genres }
+}
+```
+
+#### Native element encoding
+
+The JSON array mirrors the converter's `S` type: a `ColumnConverter<Genre, String>` produces
+`["rock","jazz"]`, while a `ColumnConverter<Rating, Int>` produces `[1,2,3]` (numeric, not
+string-coerced). `Set<E>` and `List<E>` both work; `List` preserves insertion order on read-back,
+`Set` does not guarantee order.
+
+#### Supported element `S` types
+
+The element converter's persistence-facing scalar `S` must be one of the eight Kotlin primitives:
+`String`, `Int`, `Long`, `Short`, `Byte`, `Boolean`, `Double`, `Float`. The JDK-bridge types
+accepted for top-level `@PersistenceProperty` converters (`UUID`, `BigDecimal`, `LocalDate`,
+`LocalDateTime`) are **not** supported as element types, because they lack built-in
+`kotlinx.serialization` JSON-array support. Wrap them in a String-shaped converter (for example
+`UUID.toString()` / `UUID.fromString()`).
+
+#### Constraints and validation
+
+KSP fails the build with a targeted diagnostic for each misuse:
+
+- Property type other than `List<E>` / `Set<E>` (e.g. `Map`, `MutableList`, `MutableSet`).
+- Nullable element type (`Set<E?>`) or nullable collection type (`Set<E>?`).
+- Missing `elementConverter`, or an element converter whose `S` is outside the eight primitives.
+- Co-occurrence with `@PersistenceProperty` on the same property — `@ElementCollection` fully owns
+  the column shape, so the two cannot be combined.
+- `@ElementCollection` declared inside an `@Embeddable`.
+
+#### Out of scope (v1)
+
+- Native `kotlinx.serialization` mode (without a converter).
+- A junction-table variant — the JSON-array shape cannot answer SQL-side `WHERE 'jazz' IN genres`
+  queries.
+- `Map<K, V>` elements, and nullable elements or collections.
+- A column-name override parameter — the column name is auto-derived as `propertyName` in
+  snake_case.
+
+#### JSON persistence
+
+Like `ColumnConverter` and `@Embeddable`, `@ElementCollection` is consumed by the SQL persistence
+path only. JSON-backed entities continue to rely on `kotlinx.serialization` for collection fields.
 
 ### UUID storage across dialects
 

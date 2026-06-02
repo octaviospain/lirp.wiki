@@ -140,7 +140,7 @@ data class CatalogProduct(
 | `@PersistenceProperty` | Property | Configures column name, length, precision, scale, SQL type override, or [custom converter](#custom-column-converters). |
 | `@PersistenceIgnore` | Property | Excludes the property from KSP-generated table descriptors. |
 | `@Embeddable` | Class | Marks a `data class` as a [value object flattened](#embeddable-value-objects) into prefixed columns of its containing entity's table. |
-| `@Embedded(prefix)` | Constructor `val` parameter | Marks the embedding point for an `@Embeddable` value object. Default prefix is the property name in snake_case + `_`. |
+| `@Embedded(prefix)` | Constructor `val`/`var`, or body-declared reactive property | Marks the embedding point for an `@Embeddable` value object. Default prefix is the property name in snake_case + `_`. |
 | `@ElementCollection(elementConverter)` | Property | Persists a `List<E>` or `Set<E>` of [value elements](#element-collections) as a single JSON-array `TEXT` column. |
 
 All annotations use `AnnotationRetention.BINARY` — stored in the class file for KSP, invisible to Java runtime reflection.
@@ -366,6 +366,35 @@ class Track(
 
 Setting `prefix = ""` is equivalent to omitting the argument — the auto-derived prefix is used.
 
+#### Body-declared reactive embedded properties
+
+`@Embedded` works with the canonical reactive entity idiom — body-declared reactive properties using the `var ... by reactiveProperty(...)` pattern. This allows embedded value objects to compose seamlessly with LIRP's reactivity model:
+
+```kotlin
+@PersistenceMapping
+class Album(override val id: Long) : ReactiveEntityBase<Long, Album>() {
+    var title: String by reactiveProperty("")
+    
+    @Embedded
+    var artist: Artist by reactiveProperty(Artist("", ""))
+    
+    override val uniqueId get() = "album-$id"
+    override fun clone() = Album(id).also {
+        it.title = title
+        it.artist = artist
+    }
+}
+```
+
+Body-declared embedded properties behave like scalar reactive properties: mutations emit `MutationEvent`s and are enqueued to the SQL write pipeline. When rows are loaded from the database, the embedded value objects are reconstructed through the property setter without emitting events (loaded-state isolation).
+
+**Constructor parameters remain supported.** Both idioms coexist: constructor `@Embedded val` parameters (immediate availability) and body-declared `@Embedded var` reactive properties (event-emitting mutations) generate the same flattened columns.
+
+Constraints:
+- Body-declared `@Embedded` must be a mutable `var` property, **not** a read-only `val`.
+- Constructor `@Embedded` parameters accept both `val` and `var`.
+- Custom getters/setters are not supported; use plain delegated properties.
+
 #### Recursive nesting
 
 `@Embeddable` types can themselves `@Embed` other `@Embeddable` types to arbitrary depth. Prefixes concatenate top-down:
@@ -413,7 +442,7 @@ Generates `media_name TEXT` and `media_path TEXT` (the `path` column type comes 
 | `@Embeddable` must be a concrete `data class` with a primary constructor. | `@Embeddable must be a concrete data class` (covers non-`data class` declarations, abstract / sealed / interface / object, and missing primary constructor). |
 | `@Embedded` must reference an `@Embeddable` type. | `@Embedded property must reference an @Embeddable type` |
 | `@Embedded` must reference a class. | `@Embedded property must reference a class` (rejects type aliases, generic parameters, etc.). |
-| `@Embedded` must be a primary-constructor `val` parameter. | `@Embedded must be on a val constructor parameter` / `@Embedded must be on a primary-constructor parameter (found body-declared property)`. |
+| `@Embedded` must be a constructor `val`/`var` or a body-declared `var` reactive property. | Body-declared `@Embedded` requires `var x by reactiveProperty(...)` — read-only `val` is rejected. `@Embedded must be on a val/var constructor parameter or a reactive var property (not val)`. |
 | Flattened column names must be globally unique within the `@PersistenceMapping` entity table. | `Column name collision: 'X' is produced by multiple properties: …` — the diagnostic prints the full entity-rooted access path for every colliding property (e.g. `home.street` vs `work.street`), checked transitively across all nesting levels. |
 
 The collision check is the safety net for sibling `@Embedded` properties that share the same value-object type without disambiguating prefixes — use explicit `prefix = "home_"` / `prefix = "work_"` to keep them distinct.

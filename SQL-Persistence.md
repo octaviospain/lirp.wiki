@@ -433,6 +433,49 @@ class MediaEntity(
 
 Generates `media_name TEXT` and `media_path TEXT` (the `path` column type comes from `PathConverter.sqlType`, prefixed by `media_`).
 
+#### Cross-module usage
+
+`@Embeddable` types can be defined in a separate module or library and used from a `@PersistenceMapping` entity in a different module without any extra configuration. KSP reads the annotations from the compiled class metadata at the embedding site, so cross-module embeddables flatten, nest, and compose with converters the same way same-module ones do.
+
+```kotlin
+// In module :domain-types (compiled separately, no KSP processor)
+@Embeddable
+data class MonetaryAmount(
+    val amount: BigDecimal,
+    val currency: String,
+    @PersistenceIgnore val displayLabel: String? = null   // nullable → safe to ignore
+)
+
+// In module :app (depends on :domain-types, has KSP configured)
+@PersistenceMapping
+data class Order(
+    override val id: Int,
+    @Embedded val total: MonetaryAmount
+) : ReactiveEntityBase<Int, Order>() { /* ... */ }
+```
+
+All annotations that work same-module (`@PersistenceIgnore`, `@PersistenceProperty(converter = …)`, recursive `@Embedded`) work identically cross-module.
+
+**`@PersistenceIgnore` on cross-module constructor parameters.** When an `@Embeddable` is compiled in a separate module, KSP sees `@PersistenceIgnore` on the constructor parameter rather than on the synthesized property. This is handled automatically — the annotation is resolved at the embedding site and the field is excluded from the generated table definition.
+
+**Compile-time guard for non-nullable ignored parameters.** `@PersistenceIgnore` on a constructor parameter that is **non-nullable and has no default value** is rejected at compile time:
+
+```kotlin
+@Embeddable
+data class Bad(
+    val name: String,
+    @PersistenceIgnore val internalTag: String   // ← KSP error: non-nullable, no default
+)
+
+@Embeddable
+data class Good(
+    val name: String,
+    @PersistenceIgnore val internalTag: String? = null   // ← fine: nullable
+)
+```
+
+The generated `fromRow` reconstructs the embeddable via its constructor, passing `null` for ignored parameters. A non-nullable parameter with no default cannot accept `null`, so KSP rejects it with a clear diagnostic rather than producing code that fails to compile or panics at runtime. Make the parameter nullable or give it a default value.
+
 #### Constraints and validation
 
 `@Embeddable` is intentionally constrained for v1. KSP enforces these at compile time:
@@ -444,6 +487,7 @@ Generates `media_name TEXT` and `media_path TEXT` (the `path` column type comes 
 | `@Embedded` must reference a class. | `@Embedded property must reference a class` (rejects type aliases, generic parameters, etc.). |
 | `@Embedded` must be a constructor `val`/`var` or a body-declared `var` reactive property. | Body-declared `@Embedded` requires `var x by reactiveProperty(...)` — read-only `val` is rejected. `@Embedded must be on a val/var constructor parameter or a reactive var property (not val)`. |
 | Flattened column names must be globally unique within the `@PersistenceMapping` entity table. | `Column name collision: 'X' is produced by multiple properties: …` — the diagnostic prints the full entity-rooted access path for every colliding property (e.g. `home.street` vs `work.street`), checked transitively across all nesting levels. |
+| `@PersistenceIgnore` on a non-nullable, no-default constructor parameter inside an `@Embeddable`. | `@PersistenceIgnore on a non-nullable @Embeddable constructor parameter without a default is not supported: …` — make the parameter nullable or add a default value. |
 
 The collision check is the safety net for sibling `@Embedded` properties that share the same value-object type without disambiguating prefixes — use explicit `prefix = "home_"` / `prefix = "work_"` to keep them distinct.
 

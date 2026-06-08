@@ -31,6 +31,7 @@ The returned `Sequence<T>` is **lazy** — no evaluation occurs until a terminal
 | `prop gte value` | Greater than or equal | No |
 | `prop lt value` | Less than | No |
 | `prop lte value` | Less than or equal | No |
+| `prop isIn values` | Membership in a collection | No |
 
 ```kotlin
 // Equality
@@ -41,7 +42,12 @@ repo.query { where { Product::price gt 100.0 } }
 repo.query { where { Product::stock gte 10 } }
 repo.query { where { Product::age lt 18 } }
 repo.query { where { Product::rating lte 3.0 } }
+
+// Membership
+repo.query { where { Product::category isIn listOf("books", "movies", "music") } }
 ```
+
+The collection passed to `isIn` is frozen into a `Set` at call time, so membership checks are O(1) per entity. `prop isIn emptyList()` short-circuits to an empty result without scanning any entity. A `null` inside the collection matches `null` property values (this diverges from SQL's `IN` three-valued logic).
 
 ### Composite Operators
 

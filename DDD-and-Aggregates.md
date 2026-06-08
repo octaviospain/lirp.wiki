@@ -132,10 +132,14 @@ product.subscribe { event ->
     when (event) {
         is AggregateMutationEvent -> {
             println("Aggregate ref '${event.refName}' changed")
-            // Access the child mutation via event.childEvent
-            val childEvent = event.childEvent
-            println("  Category before: ${(childEvent.oldEntity as Category).label}")
-            println("  Category after:  ${(childEvent.newEntity as Category).label}")
+            // childEvent is typed LirpEvent<*>; type-check before accessing oldEntity/newEntity
+            when (val childEvent = event.childEvent) {
+                is MutationEvent<*, *> -> {
+                    println("  Category before: ${(childEvent.oldEntity as Category).label}")
+                    println("  Category after:  ${(childEvent.newEntity as Category).label}")
+                }
+                else -> {}
+            }
         }
         else -> println("Product mutated: ${event.newEntity.name}")
     }
@@ -427,7 +431,7 @@ The `onDelete` parameter works the same as for single references. The **default 
 1. **App-side cascade** — `RegistryBase` applies the action to peer repositories before the parent delete commits. This is what fires `CrudEvent`s, runs bubble-up unsubscribe, and lets `RESTRICT` raise an `IllegalStateException` synchronously.
 2. **SQL-side foreign-key cascade** — `SqlRepository` emits the matching `ON DELETE` clause on the entity's FK column (single refs) or junction table (collection refs). The database engine enforces referential integrity even if the application crashes mid-cascade or external SQL bypasses LIRP.
 
-The mapping is symmetric: `CASCADE` ↔ `ON DELETE CASCADE`, `RESTRICT` ↔ `ON DELETE RESTRICT`, `DETACH` ↔ `ON DELETE SET NULL`, `NONE` ↔ no FK constraint emitted. See [SQL Persistence — Foreign Keys & Junction Tables](SQL-Persistence#foreign-keys--junction-tables) for the SQL-side details (junction tables, deferred FK installation, dialect notes).
+The mapping is symmetric: `CASCADE` ↔ `ON DELETE CASCADE`, `RESTRICT` ↔ `ON DELETE RESTRICT`, `DETACH` ↔ `ON DELETE SET NULL`, `NONE` ↔ no FK constraint emitted. See [SQL Schema & Relationships — Foreign Keys & Junction Tables](SQL-Schema-and-Relationships#foreign-keys--junction-tables) for the SQL-side details (junction tables, deferred FK installation, dialect notes).
 
 `JsonFileRepository` does not enforce FK constraints at write time — the `JsonFkPolicy` setting controls how dangling refs encountered during load are handled. See [JSON Persistence — JsonFkPolicy](JSON-Persistence#jsonfkpolicy).
 

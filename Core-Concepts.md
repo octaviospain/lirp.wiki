@@ -8,6 +8,15 @@ This page covers the fundamental building blocks of LIRP: reactive entities, the
 
 Every domain entity in LIRP extends `ReactiveEntityBase<K, R>`, where `K` is the ID type and `R` is the concrete entity type. This base class wires up the publish-subscribe machinery automatically.
 
+LIRP's entity model is a three-level interface chain, with `ReactiveEntityBase` as the concrete implementation base:
+
+![Entity Class Hierarchy](./images/entity-hierarchy.svg)
+
+- **`LirpEntity`** — marker interface with no members. Tags a class as a lirp entity.
+- **`IdentifiableEntity`** — adds `id` (typed key) and `uniqueId` (string identifier unique across repositories). Also extends `Cloneable`.
+- **`ReactiveEntity`** — adds pub-sub lifecycle: `subscribe`, `emitAsync`, `changes` Flow, `isClosed`, `close()`. Also implements `Flow.Publisher`. Publishers are lazily initialized — zero overhead for unobserved entities.
+- **`ReactiveEntityBase`** — the abstract base class you extend. `mutateAndPublish` is the one-liner that property setters call to notify subscribers and capture before/after snapshots.
+
 ### The reactiveProperty Delegate
 
 Observable properties are declared using the `reactiveProperty()` delegate factory. Assigning a new value to such a property captures the pre-mutation state, applies the change, and notifies all active subscribers:
@@ -56,6 +65,26 @@ Every entity must provide two overrides:
 
 - **`uniqueId`** — a stable string identifier used by aggregate references and cross-repository operations. Typically `"${entityType}-$id"`.
 - **`clone()`** — a deep copy that captures pre-mutation state for event payloads. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
+
+### Entity Visibility
+
+Entities may be declared `public` or `internal`. KSP-generated companions (`_LirpTableDef`, the reactive-property accessor, the raw initializer, index and aggregate-reference accessors) adopt the entity's **effective visibility** — the most restrictive visibility across the entity and any enclosing classes. This makes the common library pattern of a public interface backed by an `internal` concrete implementation work transparently:
+
+```kotlin
+interface AudioItem { val id: Int }
+
+// internal implementation behind the public interface — generates internal companions
+@PersistenceMapping(name = "audio_items")
+internal data class MutableAudioItem(
+    override val id: Int,
+    var title: String,
+) : AudioItem, ReactiveEntityBase<Int, MutableAudioItem>() {
+    override val uniqueId = "audio-$id"
+    override fun clone() = MutableAudioItem(id, title)
+}
+```
+
+An entity that is explicitly annotated for persistence (`@PersistenceMapping`, `@Indexed`, `@Aggregate`, `@ReactiveEntityRef`) but resolves to `private` or `protected` visibility fails the build with a targeted diagnostic — generated companions cannot reference a private/protected type. Promote it to `internal` or `public`. Generated accessors also never reference `private` backing fields or `private` reactive-property delegates; those are skipped. See [Consuming LIRP → Troubleshooting](Consuming-LIRP#troubleshooting) for the exact messages.
 
 ### Event Suppression (`withEventsDisabled`)
 
@@ -150,7 +179,7 @@ Trade-offs:
 
 **Persistence behavior:**
 
-- **SQL:** `UUID` properties map to `ColumnType.UuidType`, which becomes Exposed's `uuid()` column. In PostgreSQL this uses the native `uuid` type; in MySQL/MariaDB it is stored as `BINARY(16)`. See the [type mapping table](SQL-Persistence#supported-column-types) for the full list.
+- **SQL:** `UUID` properties map to `ColumnType.UuidType`, which becomes Exposed's `uuid()` column. In PostgreSQL this uses the native `uuid` type; in MySQL/MariaDB it is stored as `BINARY(16)`. See the [type mapping table](SQL-Mappings#supported-column-types) for the full list.
 - **JSON:** `UUID` serializes as its standard string form (for example, `"550e8400-e29b-41d4-a716-446655440000"`).
 
 `Int` and `Long` remain the right choice for scoped aggregates where a local sequence is fine, clear ID growth is valuable (for example, auto-incrementing order numbers), or when tight packing in hot indexes matters more than cross-system portability.
@@ -175,6 +204,12 @@ The transition from Dormant back to Active is transparent — the next `subscrib
 ---
 
 ## Event System
+
+When a property changes on a reactive entity, the mutation travels from the setter through the publisher to all registered subscribers:
+
+![Event Flow](./images/event-flow.svg)
+
+`FlowEventPublisher` uses Kotlin `SharedFlow` under the hood. Emission is fire-and-forget (`emitAsync`) and runs on the configured coroutine scope. Subscribers receive events asynchronously on their own coroutines — a slow or throwing subscriber does not block other subscribers.
 
 LIRP has two event hierarchies:
 
@@ -247,6 +282,14 @@ repo.create(2, "Gadget")   // triggers the CREATE subscriber again
 ```
 
 Repository subscriptions are useful when you need to react to the collection as a whole — for example, invalidating a cache or triggering downstream processing whenever any entity changes.
+
+### Repository Lifecycle
+
+Every repository follows the same lifecycle from construction to close:
+
+![Repository Lifecycle](./images/repository-lifecycle.svg)
+
+For `VolatileRepository`, the persist step is absent — mutations emit events only. For `JsonFileRepository` and `SqlRepository`, the persist step is a debounced write: multiple mutations within the debounce window coalesce into a single backend write (see [Persistence → Write Pipeline](Persistence#write-pipeline)). On `close()`, the repository deregisters from its `LirpContext` so the entity-type slot becomes available for a new instance.
 
 ---
 
@@ -389,6 +432,26 @@ when (val child = event.childEvent) {
     is CollectionChangeEvent<*> -> { /* collection diff */ }
 }
 ```
+
+---
+
+## Modules
+
+LIRP is a multi-module build with a strict API/implementation boundary. Dependencies flow downward from the pure-interface `lirp-api`:
+
+![Module Dependency](./images/module-dependency.svg)
+
+`lirp-api` → `lirp-core` / `lirp-sql-api` → `lirp-sql` / `lirp-fx`, plus `lirp-ksp`, the Gradle plugin, and benchmarks. `lirp-api` carries no internal dependencies; concrete repositories and entities live in `lirp-core` and the backend modules.
+
+---
+
+## Aggregate Reference Resolution
+
+When an entity declares an `@Aggregate` field, `AggregateRefDelegate` resolves the reference live by querying the appropriate registry from `LirpContext` — there is no cache, so removing the referenced entity makes the next `resolve()` return `Optional.empty()`.
+
+![Aggregate Reference Resolution](./images/aggregate-resolution.svg)
+
+Cascade modes, bubble-up, and the full resolution model are covered on [DDD & Aggregates](DDD-and-Aggregates).
 
 ---
 

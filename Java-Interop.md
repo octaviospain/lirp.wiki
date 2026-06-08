@@ -122,7 +122,7 @@ product.close();
 
 ```java
 var subscription = product.subscribe(
-    MutationEvent.Type.PROPERTY_CHANGED,
+    MutationEvent.Type.MUTATE,
     event -> System.out.println("Changed: " + event.getNewEntity().getName())
 );
 ```
@@ -331,4 +331,4 @@ Both methods return a `LirpEventSubscription` handle with a `cancel()` method to
 
 ---
 
-**Previous: [Persistence](Persistence) | Next: [Architecture Overview](Architecture-Overview)**
+**Previous: [Persistence](Persistence) | Next: [Performance Benchmarks](Performance-Benchmarks)**

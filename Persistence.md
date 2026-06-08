@@ -2,6 +2,57 @@
 
 lirp provides both in-memory, JSON file-backed, and SQL-backed repository implementations. All repositories are event publishers: they emit `CrudEvent`s on add/remove. JSON and SQL repositories additionally persist state automatically.
 
+This page is the canonical home for the **backend-agnostic** persistence mechanics shared by `JsonFileRepository` and `SqlRepository` through `PersistentRepositoryBase` — the class hierarchy, the debounced [write pipeline](#write-pipeline), cascade/foreign-key semantics, registry lookup, and delegation patterns. Backend-specific details live in [SQL Persistence](SQL-Persistence) and [JSON Persistence](JSON-Persistence).
+
+---
+
+## End-to-End Example
+
+A minimal through-line: define a reactive entity, back it with a `JsonFileRepository`, mutate it, observe the debounced flush, and close cleanly.
+
+```kotlin
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.File
+
+@Serializable
+data class Track(override val id: Int, val title: String, val _playCount: Int = 0) :
+    ReactiveEntityBase<Int, Track>() {
+
+    @Transient
+    var playCount: Int by reactiveProperty({ _playCount }, { _playCount = it })
+
+    override val uniqueId = "track-$id"
+    override fun clone() = Track(id, title, _playCount)
+}
+
+// Build the map serializer from a sample instance
+val trackSerializer = lirpSerializer(Track(0, ""))
+
+val file = File("tracks.json").also { it.createNewFile() }
+val repo = JsonFileRepository(
+    file = file,
+    mapSerializer = MapSerializer(Int.serializer(), trackSerializer)
+)
+
+val track = Track(1, "Intro").also { repo.add(it) }   // CREATE — enqueues a PendingInsert
+
+// Observe persistence-driving mutations
+track.subscribe { event -> println("playCount: ${event.oldEntity.playCount} -> ${event.newEntity.playCount}") }
+
+track.playCount = 1   // PendingUpdate enqueued; debounce window opens
+track.playCount = 2   // collapses with the previous update — a single file write follows
+
+repo.close()          // synchronous final flush; file now holds the latest state
+
+// Re-opening reloads the persisted state from disk
+val reloaded = JsonFileRepository(file, MapSerializer(Int.serializer(), trackSerializer))
+println(reloaded.findById(1).get().playCount)   // 2
+reloaded.close()
+```
+
+Swapping `JsonFileRepository` for a [`VolatileRepository`](JSON-Persistence#volatilerepository) keeps the same reactive surface but drops the persistence step entirely — mutations emit events only. Swapping it for a [`SqlRepository`](SQL-Persistence) keeps the same write-pipeline mechanics while persisting to a relational backend.
+
 ---
 
 ## Persistence Class Hierarchy
@@ -123,6 +174,155 @@ Registry<?, ?> registry = LirpContext.Companion.getDefault().registryFor(Album.c
 ```
 
 Only `registryFor()` is public. The `register()`, `deregister()`, and `registries()` methods remain internal — external modules can read the registry map but cannot modify it directly.
+
+---
+
+## Write Pipeline
+
+Both `SqlRepository` and `JsonFileRepository` share a queue-based write pipeline defined in `PersistentRepositoryBase` that collapses and batches operations before touching the backing store. The pipeline is designed to minimize the number of round-trips to the durable store while keeping in-memory state authoritative for reads — `findById` never round-trips.
+
+### Architecture Overview
+
+![PersistentRepositoryBase Architecture](./images/persistent-repository-architecture.svg)
+
+### Operation Queue
+
+Every CRUD operation or entity mutation enqueues a `PendingOp` into a `ConcurrentLinkedQueue`. The in-memory state (`entitiesById` map, secondary indexes) is updated **immediately** — the queue only tracks what needs to be written to the backing store.
+
+| Operation | Enqueued as | In-memory effect |
+|-----------|-------------|------------------|
+| `add(entity)` | `PendingInsert(entity)` | Inserted into map + indexes |
+| `remove(entity)` | `PendingDelete(entity.id)` | Removed from map + indexes |
+| `removeAll(entities)` | `PendingBatchDelete(ids)` | Removed from map + indexes |
+| `clear()` | `PendingClear` | Map + indexes cleared |
+| property mutation | `PendingUpdate(entity)` | Property already changed in-place |
+
+### Collapse Algorithm
+
+Before each flush, the raw operation queue is **collapsed** into the minimal set of writes. The algorithm uses a `LinkedHashMap<K, CollapseEntry>` keyed by entity ID to fold operations:
+
+![Operation Collapse Algorithm](./images/operation-collapse.svg)
+
+#### Collapse Rules
+
+| Sequence | Result | Rationale |
+|----------|--------|-----------|
+| Insert + Update | Insert (latest state) | Entity was never persisted; insert the final version |
+| Insert + Delete | no-op (entry removed) | Entity created and destroyed before flush — nothing to write |
+| Insert + Delete + Insert | Insert (latest) | ID reuse: the final insert is what matters |
+| Multiple Updates | single Update (latest state) | Only the most recent state needs to be persisted |
+| Update + Delete | Delete | Entity is being removed; the update is irrelevant |
+| Delete + Update (same ID) | Delete | Once staged for deletion, subsequent updates are ignored |
+| Multiple Inserts (distinct IDs) | `PendingBatchInsert` | Batched for a single batch-insert call |
+| Multiple Deletes (distinct IDs) | `PendingBatchDelete` | Batched into one transaction |
+| `PendingClear` | Wipes accumulator; post-clear ops kept | The clear cancels all prior state; only ops after the clear matter |
+
+#### Clear Handling
+
+`PendingClear` receives special treatment. When encountered, it wipes the accumulator entirely (all prior per-entity state is discarded). Operations that follow the clear build fresh state on top of it. A `hadClear` flag ensures the clear is always emitted in the result, even if post-clear operations follow:
+
+![Clear Handling](./images/clear-handling.svg)
+
+#### Output Ordering
+
+The collapsed result is always ordered: **Clear** (if any) → **Inserts** → **Updates** → **Deletes**. This ordering lets the subclass execute the operations without constraint violations (deletes before inserts could violate foreign keys; clear before inserts ensures a clean slate). For `SqlRepository` this matters at the SQL level; for `JsonFileRepository` it is preserved for consistency even though the file is rewritten wholesale.
+
+### Debounce Timing
+
+The flush is driven by two cooperating coroutines on `ReactiveScope.ioScope` (Dispatchers.IO), so it never blocks event dispatching or the mutating thread:
+
+![Debounce Timing](./images/debounce-timing.svg)
+
+- **Debounce window** (`debounceMillis`, default 100 ms): A sliding-window timer that resets on every enqueue. The flush fires only after the configured period of **inactivity** — meaning rapid mutations are batched into a single write.
+- **Max-delay cap** (`maxDelayMillis`, default 1000 ms): A one-shot timer launched on the first enqueue of each mutation window. It fires unconditionally after the configured interval, even if mutations are still arriving. This prevents starvation under continuous high-frequency mutations.
+
+A **burst followed by inactivity** flushes once the debounce window elapses:
+
+![Debounce Scenario: Burst](./images/debounce-scenario-burst.svg)
+
+**Continuous** mutations never let the debounce window expire, so the max-delay cap fires instead:
+
+![Debounce Scenario: Continuous](./images/debounce-scenario-continuous.svg)
+
+### Batch Write
+
+Each subclass implements `writePending(ops)` to apply the collapsed operation list to its backing store:
+
+| Collapsed Op | SQL (`SqlRepository`) | JSON (`JsonFileRepository`) |
+|-------------|-----------------------|-----------------------------|
+| `PendingInsert` | `table.insert { ... }` | — full map rewrite |
+| `PendingBatchInsert` | `table.batchInsert(entities)` | — full map rewrite |
+| `PendingUpdate` | `table.update({ pk.eq(id) }) { ... }` | — full map rewrite |
+| `PendingDelete` | `table.deleteWhere { pk.eq(id) }` | — full map rewrite |
+| `PendingBatchDelete` | per-ID `deleteWhere` in one transaction | — full map rewrite |
+| `PendingClear` | `table.deleteAll()` | — full map rewrite |
+
+`SqlRepository` executes all collapsed operations in a **single `transaction {}`**, resolving and caching the primary-key column once at construction. `JsonFileRepository` ignores the individual ops and serializes the entire `entitiesById` map to the file in a single `File.writeText()` — the ops merely signal that a flush is due.
+
+### Flush Semantics and Error Recovery
+
+The flush is all-or-nothing for the backend that supports it (SQL transaction; atomic file write). A `ReentrantLock` (`flushLock`) serializes concurrent flush calls, ensuring `close()`'s final flush waits for any in-flight debounce flush to complete before draining the queue.
+
+![Flush Error Recovery](./images/flush-error-recovery.svg)
+
+On failure:
+1. Any ops that arrived during the failed `writePending()` call are drained from the queue.
+2. The original (pre-collapse) snapshot is **prepended** before the newly arrived ops, preserving chronological order.
+3. A new debounce cycle is scheduled to retry (skipped if the repository is closing).
+4. The exception is re-thrown so callers (`close()`) can observe the failure.
+
+### close() Guarantee
+
+Calling `close()` performs a **synchronous final flush**:
+
+1. The `closed` flag is set (blocks new enqueues from CRUD callers).
+2. Pending debounce and max-delay timers are cancelled.
+3. `flush()` is called synchronously — it acquires `flushLock`, waits for any in-flight debounce flush, then drains and writes remaining ops.
+4. All entity mutation subscriptions are cancelled.
+5. The publisher is closed and the repository is deregistered from the `LirpContext`.
+
+If the final flush fails, `close()` still completes cleanup (steps 4-5) but **propagates the exception** to the caller, signaling potential data loss. This avoids silent failures where `close()` returns successfully despite the last write being dropped.
+
+### Thread Safety
+
+The write pipeline is designed for concurrent access from multiple threads:
+
+| Component | Mechanism | Guarantee |
+|-----------|-----------|-----------|
+| `entitiesById` | `ConcurrentHashMap` | Lock-free reads; atomic putIfAbsent/remove |
+| `pendingOps` queue | `ConcurrentLinkedQueue` | Lock-free enqueue/dequeue |
+| `flush()` | `ReentrantLock` (`flushLock`) | At most one flush at a time; close() serialized with debounce |
+| `dirty` flag | `AtomicBoolean` | CAS-based set/reset, no lost updates |
+| `closed` flag | `@Volatile` | Visibility across threads; set once in close() |
+| `debounceJob` / `maxDelayJob` | `@Volatile` references | Visibility across threads; null-check race on `maxDelayJob` is harmless (duplicate flush drains empty queue) |
+
+**Concurrency model:** CRUD callers and mutation callbacks run on arbitrary threads. They update in-memory state synchronously and enqueue ops lock-free. The debounce coroutines run on `Dispatchers.IO` and acquire `flushLock` before draining the queue. Reads are never blocked by writes, and writes are serialized to prevent queue corruption.
+
+### SqlRepository vs JsonFileRepository
+
+Both share `PersistentRepositoryBase`'s debounce pipeline, but they implement `writePending()` differently:
+
+| Aspect | SqlRepository | JsonFileRepository |
+|--------|---------------|-------------------|
+| Write strategy | Incremental: executes only the collapsed ops as SQL statements | Full rewrite: serializes entire `entitiesById` map to JSON |
+| Ops parameter | Used: each `PendingOp` maps to a SQL statement | Ignored: the ops triggered the flush, but the file is always rewritten from memory |
+| Transaction scope | Single Exposed `transaction {}` wrapping all ops | Single `File.writeText()` call |
+| Failure signal | Exception from Exposed propagates to `flush()` | `performSerialization()` returns the error; `writePending()` re-throws |
+| `jsonFile` setter | N/A | Acquires `flushLock` and serializes directly (outside the queue) |
+| `maxDelayMillis` | Default: 1000 ms | Derived from `serializationDelay` via `coerceAtLeast(1000L)` |
+
+### Cross-Persistence Cascade & FK Semantics
+
+DDD cascade modes declared on `@Aggregate` references (see [DDD & Aggregates](DDD-and-Aggregates)) map onto each backend's native integrity mechanism. The intent is the same across backends; the enforcement point differs.
+
+| Cascade mode | SQL realization ([SQL Schema & Relationships](SQL-Schema-and-Relationships)) | JSON realization ([JSON Persistence](JSON-Persistence)) |
+|--------------|--------------------------------|------------------------|
+| `CASCADE` | FK with `ON DELETE CASCADE` — children removed with the parent | Parent rewrite drops child references; orphaned children reconciled on load |
+| `RESTRICT` | FK with `ON DELETE RESTRICT` — delete fails while children exist | `JsonFkPolicy.STRICT` — dangling reference at load throws `LirpDeserializationException` |
+| `DETACH` | FK with `ON DELETE SET NULL` — child reference nulled | `JsonFkPolicy.LOG_AND_RECONCILE` — dangling collection IDs dropped, nullable scalar refs nulled, one warning per affected entity |
+| `NONE` | No FK constraint emitted — integrity not enforced at the schema level | No reconciliation beyond the configured policy default |
+
+`JsonFkPolicy` (verified values: `LOG_AND_RECONCILE` — the default — and `STRICT`) governs what happens when a referenced entity ID does not resolve to a live entity in the corresponding registry at load time. Reconciliation is treated as cleanup, not a domain mutation: no `CrudEvent` fires and `@Version` is never bumped when the policy adjusts an entity during load.
 
 ---
 

@@ -45,6 +45,8 @@ dependencies {
 
 ## Choosing a factory
 
+![SQLite factory selection](./images/sqlite-factory.svg)
+
 `SqliteRepository` exposes two factory methods. Pick by lifecycle, not by performance — the file-backed path is the production envelope; `:memory:` exists for tests and scratch state.
 
 | Factory | When to use |

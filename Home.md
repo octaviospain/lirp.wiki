@@ -127,10 +127,11 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
 | [DDD & Aggregates](DDD-and-Aggregates) | `@Aggregate`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
-| [SQL Persistence](SQL-Persistence) | `SqlRepository`, entity annotations, configuration, CRUD, dialect support |
+| [SQL Persistence](SQL-Persistence) | `SqlRepository`, configuration, CRUD, optimistic locking, dialect support |
+| [SQL Mappings](SQL-Mappings) | Column types, custom converters, `@Embeddable`/`@Embedded`, `@ElementCollection`, `@PersistenceCreator`, `@Indexed`, UUID storage |
+| [SQL Schema & Relationships](SQL-Schema-and-Relationships) | Auto table creation, foreign keys, junction tables, `SqlTableDef` capability interfaces, dialect notes |
 | [Query DSL](Query-DSL) | Type-safe filtering, ordering, pagination with automatic index routing |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
-| [Architecture Overview](Architecture-Overview) | Entity hierarchy, event flow, module dependency, repository lifecycle diagrams |
 
 **Next:** [Core Concepts](Core-Concepts)

@@ -248,6 +248,22 @@ dependencies {
 
 **Action needed if:** You expected SQL codegen and see only descriptor-only output. Follow the fix for "SqlTableDef not generated" above.
 
+### `internal` entity: `'Xxx' is internal and should not be exposed` / `cannot access`
+
+**Symptom:** A `@PersistenceMapping` (or `@Indexed` / `@Aggregate` / `@ReactiveEntityRef`) entity declared `internal` — typically a concrete reactive implementation kept behind a public interface — produced generated companions that failed to compile with `'Xxx' is internal and should not be exposed by public member` or `cannot access 'Xxx'`.
+
+**Cause:** Older LIRP emitted every generated companion (`_LirpTableDef`, `_LirpReactivePropertyAccessor`, `_LirpRawInitializer`, `_LirpIndexAccessor`, ref/via accessors) as `public`, regardless of the entity's visibility.
+
+**Fix:** Resolved — generated companions now adopt the entity's **effective visibility**. An `internal` entity (including one nested inside an `internal` outer class) generates `internal` companions; a `public` entity is unchanged. No action is required beyond upgrading LIRP.
+
+### `private`/`protected` entity: build fails with a visibility diagnostic
+
+**Symptom:** A `@PersistenceMapping` / `@Indexed` / `@Aggregate` / `@ReactiveEntityRef` entity that is `private` or `protected` (e.g. nested inside a `private` outer class) fails the build with a targeted message stating the entity must be `public` or `internal` to generate persistence companions.
+
+**This is intentional, not a regression.** Generated companions live in a sibling file in the entity's package and cannot reference a `private`/`protected` type, so the build is failed cleanly at compile time rather than emitting uncompilable code. Promote the entity to `internal` (or `public`) to generate companions.
+
+> Unannotated `private` reactive classes (a `ReactiveEntityBase` subclass with no persistence annotation — common for test fixtures) are **silently skipped**, not failed. The diagnostic fires only when persistence intent is explicit via an annotation. Generated code likewise never references `private` backing fields or `private` reactive-property delegates — those are skipped from the generated accessors.
+
 ### Plugin ordering: LIRP plugin vs user-defined `ksp { ... }` blocks
 
 The `net.transgressoft.lirp.sql` plugin mirrors `lirp-sql` into the `ksp` configuration inside an `afterEvaluate` block, which runs after all project configuration — including your own `dependencies { ksp(...) }` declarations and `ksp { arg(...) }` blocks.

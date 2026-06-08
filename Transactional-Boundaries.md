@@ -220,7 +220,7 @@ fun wireOrderCustomerSaga(orderRepo: SqlRepository<Int, Order>, customerRepo: Sq
     customerRepo.subscribe { event ->
         if (event is StandardCrudEvent.Conflict<Int, Customer>) {
             val customer = event.entities.values.single()
-            orderRepo.findAll()
+            orderRepo.search { true }
                 .filter { it.customerId == customer.id && it.version == 0L }
                 .forEach { orderRepo.remove(it) }
         }

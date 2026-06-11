@@ -2,14 +2,23 @@
 
 A projection map is a DDD-style derived read-only view — not an aggregate. It groups entities from a source collection into a `Map<PK, List<E>>` keyed by a secondary property. Unlike aggregate delegates, a projection map holds no IDs and does not require `@Aggregate` — it is purely a derived view of another collection's content.
 
-LIRP provides two projection map implementations:
+LIRP provides projection maps over two kinds of source — an **aggregate collection** owned by an entity, or a **registry** (repository) — in both the non-FX (`lirp-core`) and JavaFX (`lirp-fx`) flavours:
 
 | Class | Module | Map type | Source type | Auto-subscribes via |
 |-------|--------|----------|-------------|---------------------|
 | `ProjectionMap` | lirp-core | `Map<PK, List<E>>` | `AggregateCollectionRef<K, E>` | Internal `projectionCallback` on aggregate delegate |
+| `RegistryProjectionMap` | lirp-core | `Map<PK, List<E>>` | `Registry<K, E>` | `CrudEvent` subscription on the registry |
 | `FxProjectionMap` | lirp-fx | `ObservableMap<PK, List<E>>` | `FxObservableCollection<K, E>` | JavaFX `ListChangeListener` / `SetChangeListener` |
+| `RegistryFxProjectionMap` | lirp-fx | `ObservableMap<PK, List<E>>` | `Registry<K, E>` | `CrudEvent` subscription on the registry |
 
-Both implementations:
+Two optional capabilities layer onto the `lirp-core` projections (both aggregate- and registry-source):
+
+| Capability | Factory shape | Result |
+|------------|---------------|--------|
+| **Value-transform** | `projectionMap(source, keyExtractor) { pk, items -> V }` | `Map<PK, V>` — each bucket mapped to a derived value, recomputed only for affected buckets |
+| **Multi-key** | `multiKeyProjectionMap(source) { entity -> keys }` | `Map<PK, List<E>>` — one entity placed in *every* bucket its key set yields |
+
+All implementations:
 - **Lazy initialization** — source subscription and initial state build on the first access
 - **Incremental updates** — only the affected bucket key changes on each source add/remove
 - **Natural key ordering** — `ConcurrentSkipListMap` backing preserves sorted keys with CME-free iteration under concurrent reads
@@ -55,6 +64,64 @@ val library = AudioLibrary(1)
 library.audioItems.add(MutableAudioItem(1, "Track A", "Jazz"))
 // library.byAlbum["Jazz"] now contains the item — no manual refresh needed
 ```
+
+### Registry-Source Projection (`registryProjectionMap`)
+
+A projection can also group **every entity in a registry** rather than an aggregate collection. Use `registryProjectionMap` when the grouping should span a whole repository:
+
+```kotlin
+val itemsByAlbum = registryProjectionMap(trackRepo) { it.albumName }
+// itemsByAlbum["Album A"] -> List<AudioItem>
+```
+
+`RegistryProjectionMap` seeds from `Registry.iterator()` on first access, then subscribes to `CrudEvent` notifications (`CREATE` / `UPDATE` / `DELETE`). It maintains an internal `entity id -> bucket key` reverse index, so an `UPDATE` that changes the grouping key re-buckets the entity in O(1) without relying on the event's old-state snapshot. Soft-deleted entities (those implementing `SoftDeletable` with a non-null `deletedAt`) are excluded from all buckets.
+
+Because it holds a live registry subscription, `RegistryProjectionMap` implements `AutoCloseable` — see [Lifecycle](#lifecycle--closing-registry-backed-projections).
+
+### Value-Transform Projections
+
+Add a trailing `valueTransform` lambda to map each bucket to a derived value type, producing a `Map<PK, V>` instead of `Map<PK, List<E>>`:
+
+```kotlin
+data class AlbumSummary(val album: String, val trackCount: Int)
+
+val summaryByAlbum = registryProjectionMap(trackRepo, { it.albumName }) { album, tracks ->
+    AlbumSummary(album, tracks.size)
+}
+// summaryByAlbum["Album A"] -> AlbumSummary("Album A", 3)
+```
+
+The transform is **recomputed only for the buckets affected by a given delta**, not the whole map — an add/remove/update touching `"Jazz"` re-runs the transform for `"Jazz"` alone. When a bucket becomes empty its key is dropped from the view, so the transform is never invoked over an empty list. The existing 2-arg (identity) factories are unchanged and remain binary-compatible; the transform overloads carry a distinct `V` type parameter.
+
+Available on both aggregate (`projectionMap`) and registry (`registryProjectionMap`) sources. The registry-source transform factories return a `CloseableProjectionMap<PK, V>` (a `Map<PK, V>` that is also `AutoCloseable`) so the subscription can be released.
+
+### Multi-Key Projections
+
+A multi-key projection places a single entity into **every** bucket its key set yields. The extractor returns a `Collection<PK>` rather than a single `PK`:
+
+```kotlin
+val itemsByGenre = registryMultiKeyProjectionMap(trackRepo) { it.genres }
+// a track with genres {Rock, Jazz} appears in BOTH itemsByGenre["Rock"] and itemsByGenre["Jazz"]
+```
+
+- **Empty key set** — an entity whose extractor returns no keys is placed in zero buckets (no error).
+- **Duplicate keys** — the returned collection is deduplicated before bucketing.
+- **Key-set change (registry source)** — on an `UPDATE`, new buckets are populated *before* stale ones are removed (add-before-remove), so the entity is never transiently absent from all buckets. Mutating `{Rock, Jazz}` to `{Rock, Indie}` adds `Indie`, removes `Jazz`, and leaves `Rock`. The whole re-bucketing emits a single batched change for the affected keys.
+
+Available on both aggregate (`multiKeyProjectionMap`) and registry (`registryMultiKeyProjectionMap`) sources, and composes with the value-transform (`registryMultiKeyProjectionMap(repo) { it.genres } { genre, items -> ... }`).
+
+> **Aggregate-source limitation:** as with the single-key `ProjectionMap`, an in-place mutation of an entity's key set on an *aggregate* source (a reactive property change with no add/remove on the collection) is not reflected, because aggregate `CollectionChangeEvent`s carry only added/removed elements. The registry-source variant reflects in-place key changes through its `UPDATE` path.
+
+### Lifecycle — closing registry-backed projections
+
+Registry-backed projections (`RegistryProjectionMap`, `MultiKeyRegistryProjectionMap`, and the `CloseableProjectionMap` returned by their value-transform factories) hold a live `CrudEvent` subscription from first access. Create them once per long-lived owner (e.g. a property delegate), or `close()` them when discarding a transient projection, so the subscription and the projection's callbacks are released:
+
+```kotlin
+registryProjectionMap(trackRepo) { it.albumName } { album, tracks -> tracks.size }
+    .use { countByAlbum -> /* read countByAlbum */ }   // subscription cancelled on exit
+```
+
+`close()` is idempotent and safe to call before first access. Aggregate-source projections need no `close()` — their lifecycle is bound to the source collection's owning entity.
 
 ## JavaFX Projection Map (lirp-fx)
 
@@ -106,6 +173,17 @@ library.byAlbum.addListener(MapChangeListener { change ->
 })
 ```
 
+### Registry-Source FX Projection (`registryFxProjectionMap`)
+
+The JavaFX flavour also projects a whole registry into an `ObservableMap`, incrementally maintained from `CrudEvent` notifications and dispatched to the FX thread:
+
+```kotlin
+val byAlbum = registryFxProjectionMap(trackRepo, AudioItem::albumName)   // dispatchToFxThread = true by default
+byAlbum.addListener(MapChangeListener { change -> /* update controls */ })
+```
+
+`dispatchToFxThread` behaves as for `fxProjectionMap`. Value-transform and multi-key are currently available on the `lirp-core` projections only.
+
 ### Java Interop
 
 Java callers use `FxProperties.fxProjectionMap(...)`:
@@ -133,7 +211,7 @@ The source delegate **must be declared before** the projection in the entity cla
 
 ## Thread Safety
 
-Both `ProjectionMap` and `FxProjectionMap` use `ConcurrentSkipListMap` as the backing map. Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection mutates from a different thread concurrently with iteration.
+All projection maps use `ConcurrentSkipListMap` as the backing bucket store (value-transform views cache derived values in a `ConcurrentHashMap`). Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection or registry mutates from a different thread concurrently with iteration, including concurrent multi-key key-set churn.
 
 Readers observe a **weakly-consistent** snapshot of map state at the point of access. Entries added concurrently may or may not be visible mid-iteration; iteration finishes without error in either case. The projection does not provide cross-thread atomicity for compound read-modify-write of an individual bucket — that contract is unchanged from the existing single-thread mutation model. Mutations still flow through the source collection's projection callback (lirp-core) or `ListChangeListener` / `SetChangeListener` (lirp-fx), and those callbacks fire on the same thread that performed the source mutation.
 

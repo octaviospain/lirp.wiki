@@ -11,12 +11,16 @@ LIRP provides projection maps over two kinds of source — an **aggregate collec
 | `FxProjectionMap` | lirp-fx | `ObservableMap<PK, List<E>>` | `FxObservableCollection<K, E>` | JavaFX `ListChangeListener` / `SetChangeListener` |
 | `RegistryFxProjectionMap` | lirp-fx | `ObservableMap<PK, List<E>>` | `Registry<K, E>` | `CrudEvent` subscription on the registry |
 
-Two optional capabilities layer onto the `lirp-core` projections (both aggregate- and registry-source):
+> The lirp-fx projection classes live in the `net.transgressoft.lirp.persistence.fx.projection` package.
+
+Two optional capabilities layer onto **every** projection — `lirp-core` and JavaFX (`lirp-fx`) alike, on both aggregate- and registry-source maps:
 
 | Capability | Factory shape | Result |
 |------------|---------------|--------|
 | **Value-transform** | `projectionMap(source, keyExtractor) { pk, items -> V }` | `Map<PK, V>` — each bucket mapped to a derived value, recomputed only for affected buckets |
 | **Multi-key** | `multiKeyProjectionMap(source) { entity -> keys }` | `Map<PK, List<E>>` — one entity placed in *every* bucket its key set yields |
+
+The JavaFX equivalents share the same shape with `fx`-prefixed factory names (`fxProjectionMap` / `fxMultiKeyProjectionMap` and their `registry*` siblings), producing `ObservableMap` views. The two capabilities also compose with each other in both flavours.
 
 All implementations:
 - **Lazy initialization** — source subscription and initial state build on the first access
@@ -182,15 +186,69 @@ val byAlbum = registryFxProjectionMap(trackRepo, AudioItem::albumName)   // disp
 byAlbum.addListener(MapChangeListener { change -> /* update controls */ })
 ```
 
-`dispatchToFxThread` behaves as for `fxProjectionMap`. Value-transform and multi-key are currently available on the `lirp-core` projections only.
+`dispatchToFxThread` behaves as for `fxProjectionMap`. Because it holds a live registry subscription, `RegistryFxProjectionMap` (and the multi-key / value-transform registry variants below) implements `AutoCloseable` — see [Lifecycle](#lifecycle--closing-registry-backed-fx-projections).
+
+### Single FX Pulse per Source Event
+
+The FX projections coalesce all bucket changes triggered by one source event into a **single `Platform.runLater` pulse**. A multi-key re-bucketing or a value-transform recompute that touches several keys is applied to the `ObservableMap` atomically from the FX thread's perspective, so a bound control never observes an intermediate, inconsistent state mid-update. When `dispatchToFxThread = false`, the same coalescing is applied over `ReactiveScope.flowScope`.
+
+For value-transform projections, `valueTransform` runs on the **background thread** that delivered the source event — the computed `V` is staged off the FX thread and only the final mirror happens in the pulse. The transform must therefore be pure and thread-agnostic: it must not touch JavaFX properties or scene-graph nodes.
+
+### Value-Transform FX Projections
+
+Add a trailing `valueTransform` lambda to map each bucket to a derived value, producing an `ObservableMap<PK, V>` (aggregate or registry source):
+
+```kotlin
+data class AlbumStats(val album: String, val trackCount: Int)
+
+val albumStats by fxProjectionMap(::audioItems, AudioItem::albumName) { album, items ->
+    AlbumStats(album, items.size)
+}
+
+// Registry source:
+val statsByAlbum by registryFxProjectionMap(trackRepo, { it.albumName }) { album, tracks ->
+    AlbumStats(album, tracks.size)
+}
+```
+
+As with the `lirp-core` value-transform, the transform is recomputed only for the buckets a given delta touches, and a bucket whose last entity is removed drops its key (the transform is never run over an empty list).
+
+### Multi-Key FX Projections
+
+`fxMultiKeyProjectionMap` / `registryFxMultiKeyProjectionMap` place a single entity into **every** bucket its key set yields; the extractor returns a `Collection<PK>`:
+
+```kotlin
+val itemsByGenre by fxMultiKeyProjectionMap(::audioItems) { it.genres }
+// a track with genres {Rock, Jazz} appears in BOTH itemsByGenre["Rock"] and itemsByGenre["Jazz"]
+
+// Registry source, composed with a value-transform:
+val genreStats by registryFxMultiKeyProjectionMap(trackRepo, { it.genres }) { genre, items ->
+    GenreStats(genre, items.size)
+}
+```
+
+The distinct factory name avoids overload-resolution ambiguity with `fxProjectionMap` when the lambda returns a `Collection<PK>`. Duplicate keys are deduplicated; an empty key set places the entity in zero buckets. On a registry-source key-set change, new buckets are populated before stale ones are removed (add-before-remove) so the entity is never transiently absent from all buckets, and the whole re-bucketing lands in one FX pulse.
+
+The same aggregate-source limitation as `lirp-core` applies: an in-place key-set mutation that fires no add/remove on the source collection is not reflected. The registry-source variant reflects in-place key changes through its `UPDATE` path.
+
+### Lifecycle — closing registry-backed FX projections
+
+`RegistryFxProjectionMap`, `RegistryFxMultiKeyProjectionMap`, and their value-transform variants hold a live `CrudEvent` subscription from first access and implement `AutoCloseable`. Create them once per long-lived owner (e.g. a property delegate), or `close()` them when discarding a transient projection to release the core subscription and update subscription:
+
+```kotlin
+registryFxProjectionMap(trackRepo, { it.albumName }) { album, tracks -> tracks.size }
+    .use { statsByAlbum -> /* read statsByAlbum */ }   // subscription cancelled on exit
+```
+
+Aggregate-source FX projections (`fxProjectionMap` / `fxMultiKeyProjectionMap`) need no `close()` — their lifecycle is bound to the source collection's owning entity.
 
 ### Java Interop
 
-Java callers use `FxProperties.fxProjectionMap(...)`:
+Java callers use the `@JvmStatic` factories on `FxProjections`:
 
 ```java
 FxProjectionMap<Integer, String, AudioItem> byAlbum =
-    FxProperties.fxProjectionMap(() -> audioItems, AudioItem::getAlbumName, false);
+    FxProjections.fxProjectionMap(() -> audioItems, AudioItem::getAlbumName, false);
 
 // Subscribe to changes directly on the projection
 byAlbum.addListener((MapChangeListener<String, List<AudioItem>>) change -> {
@@ -203,7 +261,22 @@ int groupCount = byAlbum.size();
 List<AudioItem> albumATracks = byAlbum.get("Album A");
 ```
 
-Kotlin callers should use `by fxProjectionMap(...)` delegation.
+`FxProjections` exposes the same matrix of value-transform and multi-key factories:
+
+```java
+// Value-transform over a registry source
+TransformedRegistryFxProjectionMap<Integer, String, AudioItem, AlbumStats> stats =
+    FxProjections.registryFxProjectionMap(
+        trackRepo, AudioItem::getAlbumName, (album, tracks) -> new AlbumStats(album, tracks.size()), false);
+
+// Multi-key over an aggregate source
+FxMultiKeyProjectionMap<Integer, String, AudioItem> byGenre =
+    FxProjections.fxMultiKeyProjectionMap(() -> audioItems, AudioItem::getGenres, false);
+```
+
+> Scalar and collection delegates remain on `FxProperties`; only the projection-map factories moved to `FxProjections`.
+
+Kotlin callers should use `by fxProjectionMap(...)` (and the `fxMultiKeyProjectionMap` / `registry*` siblings) delegation.
 
 ## Source Declaration Order
 

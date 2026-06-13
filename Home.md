@@ -98,10 +98,12 @@ val repo = ProductRepository()
 val product = repo.create(1, "Widget")
 
 product.subscribe { event ->
-    println("Price changed: ${event.oldEntity.price} -> ${event.newEntity.price}")
+    if (event is PropertyChanged<*, *, *>) {
+        println("${event.property.name} changed: ${event.oldValue} -> ${event.newValue}")
+    }
 }
 
-product.price = 29.99  // prints: Price changed: 0.0 -> 29.99
+product.price = 29.99  // prints: price changed: 0.0 -> 29.99
 ```
 
 ### Repository-level subscriptions

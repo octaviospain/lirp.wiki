@@ -38,7 +38,9 @@ val repo = JsonFileRepository(
 val track = Track(1, "Intro").also { repo.add(it) }   // CREATE — enqueues a PendingInsert
 
 // Observe persistence-driving mutations
-track.subscribe { event -> println("playCount: ${event.oldEntity.playCount} -> ${event.newEntity.playCount}") }
+track.subscribe { event ->
+    if (event is PropertyChanged<*, *, *>) println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
+}
 
 track.playCount = 1   // PendingUpdate enqueued; debounce window opens
 track.playCount = 2   // collapses with the previous update — a single file write follows

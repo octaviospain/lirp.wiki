@@ -98,32 +98,51 @@ The `Consumer` overload (`subscribe(Consumer<CrudEvent<K, T>>)`) is the idiomati
 
 ## Entity-Level Subscriptions in Java
 
-Subscribe to `MutationEvent`s on an individual entity:
+Subscribe to `MutationEvent`s on an individual entity. The base `MutationEvent` interface exposes only `getEntity()` and `getType()`; before/after values live on the typed subtypes. Use `instanceof` pattern matching to access them:
 
 ```java
 var product = new Product(1, "Widget");
 
 var subscription = product.subscribe(event -> {
-    System.out.println(
-        event.getOldEntity().getPrice() + " -> " + event.getNewEntity().getPrice()
-    );
+    if (event instanceof PropertyChanged<?, ?, ?> pc) {
+        System.out.println(
+            pc.getProperty().getName() + ": " + pc.getOldValue() + " -> " + pc.getNewValue()
+        );
+    }
 });
 
 product.updatePrice(29.99);
-// prints: 0.0 -> 29.99
+// prints: price: 0.0 -> 29.99
 
 subscription.cancel();
 product.close();
 ```
 
-`getOldEntity()` and `getNewEntity()` return snapshots of the entity before and after the mutation. Use standard Java getter syntax to access their properties.
+`PropertyChanged` is emitted for a single reactive-property assignment. Its `getOldValue()` / `getNewValue()` return the immutable scalar values captured synchronously at assignment time — the value type is erased at the star-projected use site, so both accessors return `Object`. `getProperty()` returns the Kotlin `KProperty1` for the changed field. There is no full-entity snapshot: deferred subscribers see the exact captured values, never a drifted clone.
+
+`BatchChanged` is emitted once per `mutateAndPublish` block that net-changed at least one field. It carries a `List<FieldChange>` via `getChanges()`, where each `FieldChange` exposes `getProperty()`, `getOldValue()`, and `getNewValue()`:
+
+```java
+var subscription = product.subscribe(event -> {
+    if (event instanceof PropertyChanged<?, ?, ?> pc) {
+        System.out.println(pc.getProperty().getName() + ": " + pc.getOldValue() + " -> " + pc.getNewValue());
+    } else if (event instanceof BatchChanged<?, ?> bc) {
+        bc.getChanges().forEach(c ->
+            System.out.println(c.getProperty().getName() + ": " + c.getOldValue() + " -> " + c.getNewValue()));
+    } else {
+        // ReactiveMutationEvent / AggregateMutationEvent — only event.getEntity() is available
+    }
+});
+```
 
 **Filtering by event type:**
 
+The `MutationEvent.Type` values are `MUTATE`, `PROPERTY_CHANGED`, and `BATCH_CHANGED`. Filter the stream to a single type and read the entity from `getEntity()`:
+
 ```java
 var subscription = product.subscribe(
-    MutationEvent.Type.MUTATE,
-    event -> System.out.println("Changed: " + event.getNewEntity().getName())
+    MutationEvent.Type.PROPERTY_CHANGED,
+    event -> System.out.println("Changed: " + event.getEntity().getName())
 );
 ```
 
@@ -204,9 +223,9 @@ Subscribe to config value changes from Java:
 
 ```java
 var subscription = serverName.subscribe(event -> {
-    System.out.println(
-        event.getOldEntity().getValue() + " -> " + event.getNewEntity().getValue()
-    );
+    if (event instanceof PropertyChanged<?, ?, ?> pc) {
+        System.out.println(pc.getOldValue() + " -> " + pc.getNewValue());
+    }
 });
 serverName.setValue("NewServer");
 // prints: BackupServer -> NewServer
@@ -271,7 +290,8 @@ The extension functions `subscribeToCollectionChanges` and `subscribeToMutations
 ```java
 import net.transgressoft.lirp.entity.CollectionChangeEventExtensionsKt;
 import net.transgressoft.lirp.event.CollectionChangeEvent;
-import net.transgressoft.lirp.event.ReactiveMutationEvent;
+import net.transgressoft.lirp.event.MutationEvent;
+import net.transgressoft.lirp.event.PropertyChanged;
 import java.util.function.Consumer;
 ```
 
@@ -298,13 +318,15 @@ CollectionChangeEventExtensionsKt.subscribeToCollectionChanges(entity, "tracks",
 
 ### subscribeToMutations
 
-Filters the entity's event stream to `ReactiveMutationEvent` instances only, excluding `AggregateMutationEvent` (collection changes and bubble-up events):
+Filters the entity's event stream to direct property mutations, excluding `AggregateMutationEvent` (collection changes and bubble-up events). The delivered events are `MutationEvent` subtypes — `PropertyChanged`, `BatchChanged`, or `ReactiveMutationEvent` — so match on the concrete type to read the captured values:
 
 ```java
 CollectionChangeEventExtensionsKt.subscribeToMutations(entity,
-    (Consumer<ReactiveMutationEvent<Integer, MyEntity>>) event -> {
-        System.out.println("Old: " + event.getOldEntity());
-        System.out.println("New: " + event.getNewEntity());
+    (Consumer<MutationEvent<Integer, MyEntity>>) event -> {
+        if (event instanceof PropertyChanged<?, ?, ?> pc) {
+            System.out.println(pc.getProperty().getName() + ": "
+                + pc.getOldValue() + " -> " + pc.getNewValue());
+        }
     });
 ```
 
@@ -318,14 +340,14 @@ Both methods return a `LirpEventSubscription` handle with a `cancel()` method to
 |---------|--------|------|
 | Subscribe lambda | `suspend (Event) -> Unit` | `Consumer<Event>` |
 | Property access | `product.price` | `product.getPrice()` |
-| Event data | `event.newEntity.price` | `event.getNewEntity().getPrice()` |
+| Mutation event data | `(event as PropertyChanged).newValue` | `((PropertyChanged) event).getNewValue()` |
 | findById / findFirst | Returns `Optional<T>` | Same — works naturally |
 | searchStream | Returns `Sequence<T>` | Returns `Stream<T>` |
 | `@Aggregate` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
 | Close | `use { }` block | try-with-resources |
 
 - Use `Consumer` overloads for subscriptions — no Kotlin suspend functions needed from Java
-- `getEntities()`, `getOldEntity()`, `getNewEntity()` replace Kotlin property syntax
+- `getEntities()` (on `CrudEvent`) and `getEntity()` (on `MutationEvent`) replace Kotlin property syntax; mutation before/after values come from the typed subtypes via `getOldValue()` / `getNewValue()`
 - `Optional<T>` from `findById`, `findFirst`, `findByUniqueId` is idiomatic in Java
 - `searchStream(predicate)` returns `java.util.stream.Stream<T>` for Java callers
 

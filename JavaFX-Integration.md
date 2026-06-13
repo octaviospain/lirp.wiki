@@ -177,7 +177,7 @@ class MyEntity(override val id: Int, name: String, score: Double) :
 When the entity is added to a repository, `RegistryBase.bindEntityRefs` detects each `FxScalarPropertyDelegate` in the entity's `delegateRegistry` (via the `FxScalarPropertyDelegate` cross-module interface defined in `lirp-core`) and injects a mutation callback. From that point, setting a value fires:
 
 1. **JavaFX `ChangeListener` notifications** — all listeners registered on the property receive `(observable, oldValue, newValue)`.
-2. **Lirp `ReactiveMutationEvent`** — a clone of the entity is taken before the mutation, and the event is emitted on the entity's publisher with `oldEntity` and `newEntity` snapshots.
+2. **Lirp event on the entity's publisher** — no clone of the entity is taken. The per-property change is delivered as a `PropertyChanged` event carrying the immutable `oldValue`/`newValue` scalars captured synchronously at assignment time, alongside the `entity` reference.
 
 ```kotlin
 entity.nameProperty.addListener { _, old, new ->
@@ -185,28 +185,34 @@ entity.nameProperty.addListener { _, old, new ->
 }
 
 entity.subscribe { event ->
-    println("Mutation: ${event.oldEntity.nameProperty.get()} -> ${event.newEntity.nameProperty.get()}")
+    when (event) {
+        is PropertyChanged<*, *, *> ->
+            println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
+        else -> { /* ReactiveMutationEvent / AggregateMutationEvent — only event.entity available */ }
+    }
 }
 
 entity.nameProperty.set("Updated")
 // Both callbacks fire for this single mutation.
 ```
 
-Setting a property on an entity that has **not** been added to a repository still updates the value and fires JavaFX `ChangeListener`s; no `ReactiveMutationEvent` is emitted (no callback has been bound).
+Setting a property on an entity that has **not** been added to a repository still updates the value and fires JavaFX `ChangeListener`s; no `PropertyChanged` event is emitted (no callback has been bound).
 
 ### withEventsDisabled Behavior
 
-When event emission is suppressed (via `withEventsDisabled`), the mutation still executes and JavaFX `ChangeListener`s still fire, but no `ReactiveMutationEvent` is emitted on the entity's publisher.
+When event emission is suppressed (via `withEventsDisabled`), the mutation still executes and JavaFX `ChangeListener`s still fire, but no `PropertyChanged` event is emitted on the entity's publisher.
 
 ### RegistryBase Wiring
 
 The `FxScalarPropertyDelegate` interface (defined in `lirp-core`, implemented by all `Lirp*Property` classes) has a single method:
 
 ```kotlin
-fun bindMutationCallback(callback: (() -> Unit) -> Unit)
+fun bindMutationCallback(callback: (Any?, Any?, () -> Unit) -> Unit)
 ```
 
-`RegistryBase.bindEntityRefs` iterates the entity's `delegateRegistry`, detects instances of `FxScalarPropertyDelegate`, and calls `bindMutationCallback` with a lambda that wraps each `set()` call in `ReactiveEntityBase.emitFxScalarMutation`. This maintains clone-before-mutation ordering required for correct `oldEntity` snapshots.
+The two `Any?` parameters are the captured old and new scalar values. The JavaFX property delegates capture `oldValue = get()` **before** invoking `super.set(newValue)`, then thread both values into the callback.
+
+`RegistryBase.bindEntityRefs` iterates the entity's `delegateRegistry`, detects instances of `FxScalarPropertyDelegate`, and calls `bindMutationCallback` with a lambda that wraps each `set()` call in `ReactiveEntityBase.emitFxScalarMutation`, threading the captured old/new values into the event path. There is no clone-before-mutation ordering — the immutable scalars captured at assignment time supply the `oldValue`/`newValue` carried by the emitted `PropertyChanged` event.
 
 ### Java Static Factory Access
 

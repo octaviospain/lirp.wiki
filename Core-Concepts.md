@@ -15,11 +15,11 @@ LIRP's entity model is a three-level interface chain, with `ReactiveEntityBase` 
 - **`LirpEntity`** — marker interface with no members. Tags a class as a lirp entity.
 - **`IdentifiableEntity`** — adds `id` (typed key) and `uniqueId` (string identifier unique across repositories). Also extends `Cloneable`.
 - **`ReactiveEntity`** — adds pub-sub lifecycle: `subscribe`, `emitAsync`, `changes` Flow, `isClosed`, `close()`. Also implements `Flow.Publisher`. Publishers are lazily initialized — zero overhead for unobserved entities.
-- **`ReactiveEntityBase`** — the abstract base class you extend. `mutateAndPublish` is the one-liner that property setters call to notify subscribers and capture before/after snapshots.
+- **`ReactiveEntityBase`** — the abstract base class you extend. `mutateAndPublish` is the one-liner that property setters call to notify subscribers, capturing the immutable old and new scalar values of each changed field.
 
 ### The reactiveProperty Delegate
 
-Observable properties are declared using the `reactiveProperty()` delegate factory. Assigning a new value to such a property captures the pre-mutation state, applies the change, and notifies all active subscribers:
+Observable properties are declared using the `reactiveProperty()` delegate factory. Assigning a new value to such a property captures the old scalar value, applies the change, and notifies all active subscribers with a `PropertyChanged` event carrying the immutable old and new values:
 
 ```kotlin
 data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0, initialStock: Int = 0) :
@@ -64,7 +64,7 @@ fun applyDiscount(percent: Double) = mutateAndPublish {
 Every entity must provide two overrides:
 
 - **`uniqueId`** — a stable string identifier used by aggregate references and cross-repository operations. Typically `"${entityType}-$id"`.
-- **`clone()`** — a deep copy that captures pre-mutation state for event payloads. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
+- **`clone()`** — a deep copy used for whole-entity snapshots (conflict recovery, `CrudEvent` payloads, copy construction). It is no longer invoked per property assignment — `MutationEvent` payloads now carry immutable scalar values captured at assignment time rather than a cloned snapshot. When using `reactiveProperty()` delegates, `clone()` must call the primary constructor explicitly (e.g., `Product(id, name, price)`) rather than `copy()`, because `data class copy()` reads constructor parameters rather than delegate-backed property values.
 
 ### Entity Visibility
 
@@ -107,7 +107,7 @@ Three methods on `ReactiveEntityBase` control event emission. `withEventsDisable
 | `enableEvents()` | `protected` | Restores normal event emission |
 | `withEventsDisabled { }` | `public` | Scoped suppression — restores state even if the block throws |
 
-When events are disabled, `mutateAndPublish` and reactive property delegates still execute the mutation action, but skip the clone-compare and event emission steps.
+When events are disabled, `mutateAndPublish` and reactive property delegates still execute the mutation action, but skip the value-capture and event emission steps.
 
 #### Use Cases
 
@@ -238,16 +238,42 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 
 ### MutationEvent — emitted by entities
 
-`MutationEvent` is published by an entity whenever a reactive property changes. It carries both the state before and after the change:
+`MutationEvent<K, R>` is published by an entity whenever a reactive property changes. The base interface carries only the mutated entity and a discriminating type:
+
+- `entity: R` — the mutated entity
+- `type: MutationEvent.Type` — one of `MUTATE` (301), `PROPERTY_CHANGED` (302), `BATCH_CHANGED` (303)
+
+The before/after values of a change are no longer reconstructed from a full entity snapshot. Instead they are carried as **immutable scalars captured synchronously at assignment time** by the typed subtypes below. The previous design took a `clone()` of the entity on every mutation to produce an `oldEntity` snapshot; that clone has been **removed from the property-setter hot path**. Two benefits follow: deferred or async subscribers always see the values that were current at mutation time (no drift if the entity mutates again before the event is processed), and the per-mutation entity-clone allocation is eliminated.
+
+#### Typed subtypes
+
+- **`PropertyChanged<K, R, V>`** — emitted on a **single** reactive property assignment. Direct subtype of `MutationEvent` and a **sibling** of `AggregateMutationEvent`. `type == PROPERTY_CHANGED`. Carries:
+  - `entity: R`, `property: KProperty1<R, V>`
+  - `oldValue: V`, `newValue: V`
+  - `versionAtMutation: Long?`, `oldIndexKey: Any?`, `newIndexKey: Any?`
+- **`BatchChanged<K, R>`** — emitted **exactly once** at the end of a `mutateAndPublish { }` block that net-changed at least one field (suppressed entirely when no field net-changed). `type == BATCH_CHANGED`. Carries:
+  - `entity: R`, `changes: List<FieldChange<R, *>>`
+  - `versionAtMutation: Long?`, `oldIndexKey: Any?`, `newIndexKey: Any?`
+- **`FieldChange<R, V>`** — immutable per-field carrier inside a batch: `property: KProperty1<R, V>`, `oldValue: V`, `newValue: V`.
+- **`ReactiveMutationEvent<K, R>`** — still exists with `type == MUTATE` (301). It now carries only `entity` (its old/new snapshot pair is gone) and is used by code paths that don't need per-property detail.
+
+#### Consuming events
+
+Read the before/after values by pattern-matching on the concrete subtype rather than reaching for `oldEntity`/`newEntity`:
 
 ```kotlin
 product.subscribe { event: MutationEvent<Int, Product> ->
-    println("Before: name=${event.oldEntity.name}, price=${event.oldEntity.price}")
-    println("After:  name=${event.newEntity.name}, price=${event.newEntity.price}")
+    when (event) {
+        is PropertyChanged<*, *, *> ->
+            println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
+        is BatchChanged<*, *> ->
+            event.changes.forEach { println("${it.property.name}: ${it.oldValue} -> ${it.newValue}") }
+        else -> { /* ReactiveMutationEvent / AggregateMutationEvent — only event.entity is available */ }
+    }
 }
 ```
 
-`newEntity` and `oldEntity` are snapshots — safe to read after the event is received, even if the product mutates again.
+Within the `is PropertyChanged<*, *, *>` branch the compiler smart-casts the event; `event.oldValue` / `event.newValue` read as `Any?` because the value type `V` is star-projected. When the property and its value type are known, an explicit `event as PropertyChanged<Int, Product, Double>` recovers the typed value.
 
 ---
 
@@ -303,16 +329,17 @@ val product = repo.create(1, "Widget")
 
 // Publisher is created here — not before
 val subscription = product.subscribe { event ->
-    println("${event.oldEntity.price} -> ${event.newEntity.price}")
+    if (event is PropertyChanged<*, *, *>)
+        println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
 }
 
-product.price = 29.99   // prints: 0.0 -> 29.99
-product.price = 49.99   // prints: 29.99 -> 49.99
+product.price = 29.99   // prints: price: 0.0 -> 29.99
+product.price = 49.99   // prints: price: 29.99 -> 49.99
 
 product.stock = 100     // also triggers — any reactiveProperty assignment fires the same subscription
 ```
 
-Entity-level subscriptions are useful when you need fine-grained control: react only to changes on a specific instance, or differentiate between which property changed by comparing `oldEntity` and `newEntity`.
+Entity-level subscriptions are useful when you need fine-grained control: react only to changes on a specific instance, or differentiate between which property changed by inspecting `event.property` on a `PropertyChanged` event.
 
 ---
 
@@ -322,7 +349,7 @@ Every `subscribe` call returns a `LirpEventSubscription` handle. Cancel it to st
 
 ```kotlin
 val subscription = product.subscribe { event ->
-    println("Price: ${event.newEntity.price}")
+    if (event is PropertyChanged<*, *, *>) println("Price: ${event.newValue}")
 }
 
 product.price = 10.0   // notifies
@@ -404,7 +431,11 @@ entity.subscribe { event -> ... }
 
 // Property mutations only
 entity.subscribeToMutations { event ->
-    println("${event.oldEntity} -> ${event.newEntity}")
+    when (event) {
+        is PropertyChanged<*, *, *> -> println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
+        is BatchChanged<*, *> -> event.changes.forEach { println("${it.property.name}: ${it.oldValue} -> ${it.newValue}") }
+        else -> println("mutated: ${event.entity}")   // ReactiveMutationEvent — only entity available
+    }
 }
 
 // All collection changes

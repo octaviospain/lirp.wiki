@@ -341,7 +341,9 @@ The same `loadOnInit` / `load()` / `isLoaded` API applies to `SqlRepository` (fr
 val serverName = ReactiveString("server.name", "MainServer")
 
 val subscription = serverName.subscribe { event ->
-    println("${event.oldEntity.value} -> ${event.newEntity.value}")
+    if (event is PropertyChanged<*, *, *>) {
+        println("${event.oldValue} -> ${event.newValue}")
+    }
 }
 
 serverName.value = "BackupServer"  // prints: MainServer -> BackupServer

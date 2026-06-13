@@ -130,29 +130,29 @@ val product = productRepo.create(10, "Laptop", categoryId = 1)
 
 product.subscribe { event ->
     when (event) {
-        is AggregateMutationEvent -> {
+        is AggregateMutationEvent<*, *> -> {
             println("Aggregate ref '${event.refName}' changed")
-            // childEvent is typed LirpEvent<*>; type-check before accessing oldEntity/newEntity
+            // childEvent is the mutation that occurred on the referenced entity;
+            // its values are immutable scalars captured at assignment time
             when (val childEvent = event.childEvent) {
-                is MutationEvent<*, *> -> {
-                    println("  Category before: ${(childEvent.oldEntity as Category).label}")
-                    println("  Category after:  ${(childEvent.newEntity as Category).label}")
-                }
+                is PropertyChanged<*, *, *> ->
+                    println("  ${childEvent.property.name}: ${childEvent.oldValue} -> ${childEvent.newValue}")
                 else -> {}
             }
         }
-        else -> println("Product mutated: ${event.newEntity.name}")
+        is PropertyChanged<*, *, *> ->
+            println("Product mutated: ${event.property.name} = ${event.newValue}")
+        else -> println("Product mutated: ${event.entity.name}")
     }
 }
 
 electronics.label = "Consumer Electronics"
 // prints:
 // Aggregate ref 'category' changed
-//   Category before: Electronics
-//   Category after:  Consumer Electronics
+//   label: Electronics -> Consumer Electronics
 ```
 
-`AggregateMutationEvent` extends `MutationEvent`. Subscribers that do not need to distinguish bubble-up events from direct mutations can ignore the `when` check and receive both kinds transparently.
+`AggregateMutationEvent` and `PropertyChanged` are siblings — both are direct subtypes of `MutationEvent`. `AggregateMutationEvent` exposes `entity` (the parent reference), `refName`, and the nested `childEvent` (the mutation that occurred on the referenced entity); its values are immutable scalars captured synchronously at assignment time, so deferred and bubble-up subscribers observe values current at mutation time with no drift. Subscribers that do not need to distinguish bubble-up events from direct mutations can ignore the `when` check and receive both kinds transparently.
 
 **Propagation is single-level:** if `A` references `B` which references `C`, a mutation in `C` notifies `B`'s subscribers but does not reach `A`'s subscribers.
 
@@ -329,7 +329,7 @@ val playlist = playlistRepo.create(10L, "Favorites")
 
 // Subscribe to mutation events on the playlist
 playlist.subscribe { event ->
-    val ids = (event.newEntity.tracks as AggregateCollectionRef<*, *>).referenceIds
+    val ids = (event.entity.tracks as AggregateCollectionRef<*, *>).referenceIds
     println("Playlist mutated: referenceIds = $ids")
 }
 

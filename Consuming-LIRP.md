@@ -39,7 +39,7 @@ pluginManagement {
 
 ```groovy
 plugins {
-    id 'org.jetbrains.kotlin.jvm' version '2.3.10'
+    id 'org.jetbrains.kotlin.jvm' version '2.4.0'
     id 'com.google.devtools.ksp' version '2.3.6'
     id 'net.transgressoft.lirp.sql' version 'X.Y.Z'
 }
@@ -59,7 +59,7 @@ dependencies {
 
 ```kotlin
 plugins {
-    id("org.jetbrains.kotlin.jvm") version "2.3.10"
+    id("org.jetbrains.kotlin.jvm") version "2.4.0"
     id("com.google.devtools.ksp") version "2.3.6"
     id("net.transgressoft.lirp.sql") version "X.Y.Z"
 }
@@ -98,7 +98,7 @@ If your project policy forbids third-party Gradle plugins, you can reproduce the
 
 ```groovy
 plugins {
-    id 'org.jetbrains.kotlin.jvm' version '2.3.10'
+    id 'org.jetbrains.kotlin.jvm' version '2.4.0'
     id 'com.google.devtools.ksp' version '2.3.6'
 }
 
@@ -198,7 +198,7 @@ LIRP is built against a coordinated set of Kotlin, KSP, and Exposed versions. Ma
 
 | LIRP | Kotlin | KSP | Exposed | JVM |
 |------|--------|-----|---------|-----|
-| X.Y.Z (latest) | 2.3.10 | 2.3.6 | 1.2.0 | 17+ |
+| X.Y.Z (latest) | 2.4.0 | 2.3.6 | 1.2.0 | 17+ |
 
 LIRP tracks the Kotlin minor cadence. Consumers should keep Kotlin and KSP versions aligned with each other — mismatched Kotlin/KSP pairs are the most common cause of cryptic KSP build failures. Exposed is a transitive `api` dependency of `lirp-sql`, so you do not declare it yourself unless you need a newer patch version.
 

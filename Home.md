@@ -10,7 +10,7 @@ Unlike general-purpose reactive toolkits (Kotlin Flow, RxJava, EventBus) where y
 
 Repositories are event publishers too: they emit `CrudEvent`s on add/remove and serve as entity factories through typed `create()` methods. Persistence backends include JSON file repositories and SQL repositories (via `lirp-sql` with JetBrains Exposed and HikariCP).
 
-Built on Kotlin Coroutines and Kotlin Serialization. Targets **JVM 17+, Kotlin 2.3.10**.
+Built on Kotlin Coroutines and Kotlin Serialization. Targets **JVM 17+, Kotlin 2.4.0**.
 
 ---
 
@@ -30,7 +30,7 @@ dependencies {
 }
 ```
 
-**Requirements:** JVM 17+, Kotlin 2.3.10
+**Requirements:** JVM 17+, Kotlin 2.4.0
 
 The KSP plugin enables `@LirpRepository` and `@Aggregate` for zero-config repository registration and aggregate reference wiring.
 

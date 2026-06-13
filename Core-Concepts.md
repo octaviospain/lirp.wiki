@@ -275,6 +275,8 @@ product.subscribe { event: MutationEvent<Int, Product> ->
 
 Within the `is PropertyChanged<*, *, *>` branch the compiler smart-casts the event; `event.oldValue` / `event.newValue` read as `Any?` because the value type `V` is star-projected. When the property and its value type are known, an explicit `event as PropertyChanged<Int, Product, Double>` recovers the typed value.
 
+To avoid that star projection and cast entirely when you only care about a single named property, use the typed [`subscribeToProperty`](#typed-per-property-subscriptions) overload — it fixes the value type from the property reference, so the callback receives `old`/`new` already typed with no `as` cast.
+
 ---
 
 ## Repository-Level Subscriptions
@@ -415,15 +417,16 @@ playlist.subscribe { event ->
 }
 ```
 
-### 3-Tier Subscription API
+### Layered Subscription API
 
-LIRP provides a layered API for subscribing to entity events:
+LIRP provides a layered API for subscribing to entity events. The first three extensions select *which kinds* of event you receive; `subscribeToProperty` narrows further to a *single named property* and delivers it with a statically typed value:
 
 | Extension | Receives |
 |-----------|---------|
 | `subscribe {}` | All events: property mutations, collection changes, bubble-up |
 | `subscribeToMutations {}` | `ReactiveMutationEvent` only — direct property mutations, excludes `AggregateMutationEvent` |
 | `subscribeToCollectionChanges(refName?) {}` | `CollectionChangeEvent` only — optionally filtered by collection property name |
+| `subscribeToProperty(prop) { old, new -> }` | `PropertyChanged` for a single named property, with `old`/`new` typed from the property reference |
 
 ```kotlin
 // All events
@@ -448,6 +451,60 @@ entity.subscribeToCollectionChanges("tracks") { event ->
     println("Tracks changed: +${event.added.size} -${event.removed.size}")
 }
 ```
+
+### Typed Per-Property Subscriptions
+
+`subscribeToProperty` is an additive layer over the existing `subscribe` seam that observes a **single named property** with a **statically typed** callback. The value type is fixed from the `KProperty1` argument, so the call site needs no `PropertyChanged<*, *, *>` star projection and no unchecked cast — the cost that `subscribe {}` otherwise imposes when you only care about one property's old/new value.
+
+It comes in two forms, distinguished by lambda arity (Kotlin overload resolution picks the right one; the event form is exposed to the JVM as `subscribeToPropertyEvent`):
+
+```kotlin
+// Value form — old and new arrive already typed as the property's value type (here: String)
+val sub = product.subscribeToProperty(Product::name) { old, new ->
+    println("name: $old -> $new")
+}
+
+// Event form — receive the full PropertyChanged event for metadata
+// (versionAtMutation, index-key fields) beyond old/new
+product.subscribeToProperty(Product::name) { event ->
+    println("name changed at version ${event.versionAtMutation}: ${event.oldValue} -> ${event.newValue}")
+}
+
+sub.cancel()   // returns a LirpEventSubscription, cancelled like any other
+```
+
+Only `PropertyChanged` events whose property **name** matches the supplied reference invoke the callback; assignments to other properties are ignored. Matching is by `.name`, not reference equality — the delegate machinery emits a concrete-class `KProperty1` (`MutableProduct::name`) while callers usually pass an interface-level reference (`Product::name`); the two are not reference-equal but share the same name. The closed-entity `check(!isClosed)` guard is inherited from `subscribe` — a closed entity throws `IllegalStateException`.
+
+For a `BatchChanged` event, `changesOf` pulls the typed entries for one property out of the batch:
+
+```kotlin
+product.subscribe { event ->
+    if (event is BatchChanged<*, *>) {
+        @Suppress("UNCHECKED_CAST")
+        val batch = event as BatchChanged<Int, Product>
+        batch.changesOf(Product::price).forEach { println("price: ${it.oldValue} -> ${it.newValue}") }
+    }
+}
+```
+
+A property may appear more than once in a batch when reassigned several times inside a `mutateAndPublish` block — each reassignment is its own `FieldChange`. An empty list means the property was not touched (a correct result, not an error).
+
+For bubble-up (`AggregateMutationEvent`), `childPropertyChanged` unwraps a child's typed `PropertyChanged` from the parent's event without a manual `is`-cast on `childEvent`, returning `null` on a name mismatch:
+
+```kotlin
+playlist.subscribe { event ->
+    if (event is AggregateMutationEvent<*, *>) {
+        @Suppress("UNCHECKED_CAST")
+        val agg = event as AggregateMutationEvent<Int, Playlist>
+        agg.childPropertyChanged(Track::title)
+            ?.let { println("track title: ${it.oldValue} -> ${it.newValue}") }
+    }
+}
+```
+
+`childPropertyChanged` only unwraps an already-bubbled event — it does not traverse aggregate references to find a child. To receive typed callbacks from a child directly, call `subscribeToProperty` on the child entity itself.
+
+> Matching is name-based, so two unrelated entity types that share a property name (`name`, `title`, `id`) both pass the filter. Within a single entity's event stream this is unambiguous; when unwrapping a heterogeneous bubble-up stream, pass the property reference of the child type you actually expect.
 
 ### Migration Note
 

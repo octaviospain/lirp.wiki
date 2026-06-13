@@ -154,6 +154,21 @@ electronics.label = "Consumer Electronics"
 
 `AggregateMutationEvent` and `PropertyChanged` are siblings — both are direct subtypes of `MutationEvent`. `AggregateMutationEvent` exposes `entity` (the parent reference), `refName`, and the nested `childEvent` (the mutation that occurred on the referenced entity); its values are immutable scalars captured synchronously at assignment time, so deferred and bubble-up subscribers observe values current at mutation time with no drift. Subscribers that do not need to distinguish bubble-up events from direct mutations can ignore the `when` check and receive both kinds transparently.
 
+To read a single child property off a bubble-up event without the nested `is`-cast on `childEvent`, use `childPropertyChanged` — it returns the typed `PropertyChanged` when the child event matches the given property name, or `null` otherwise:
+
+```kotlin
+product.subscribe { event ->
+    if (event is AggregateMutationEvent<*, *>) {
+        @Suppress("UNCHECKED_CAST")
+        val agg = event as AggregateMutationEvent<Int, Product>
+        agg.childPropertyChanged(Category::label)
+            ?.let { println("category label: ${it.oldValue} -> ${it.newValue}") }
+    }
+}
+```
+
+See [Typed Per-Property Subscriptions](Core-Concepts#typed-per-property-subscriptions) for the full typed subscription API (`subscribeToProperty`, `changesOf`, `childPropertyChanged`).
+
 **Propagation is single-level:** if `A` references `B` which references `C`, a mutation in `C` notifies `B`'s subscribers but does not reach `A`'s subscribers.
 
 ---

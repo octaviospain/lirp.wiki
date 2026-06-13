@@ -75,12 +75,12 @@ repo.close();
 
 ## Repository-Level Subscriptions in Java
 
-Subscribe to `CrudEvent`s from a repository using a `Consumer` (Java lambda):
+Subscribe to `CrudEvent`s from a repository using a `Consumer` (Java lambda). Use `subscribeAsync` for the async delivery path — `Consumer`-based subscriptions always deliver on a coroutine:
 
 ```java
 var repo = new ProductRepository();
 
-var subscription = repo.subscribe(event -> {
+var subscription = repo.subscribeAsync(event -> {
     System.out.println("Event type: " + event.getType());
     System.out.println("Entities: " + event.getEntities().values());
 });
@@ -92,18 +92,22 @@ subscription.cancel();
 repo.close();
 ```
 
-The `Consumer` overload (`subscribe(Consumer<CrudEvent<K, T>>)`) is the idiomatic Java entry point — no suspend functions involved. Subscriptions are cancellable via `subscription.cancel()`.
+The `subscribeAsync(Consumer<CrudEvent<K, T>>)` overload is the idiomatic Java entry point for async delivery — no suspend functions involved. Subscriptions are cancellable via `subscription.cancel()`.
+
+For synchronous delivery (callback runs inline on the calling thread before the mutation returns), use the Kotlin `subscribe(Function1)` overload. This is typically done from Kotlin code; Java callers needing synchronous delivery can cast to the underlying `FlowEventPublisher` or use the Kotlin interop form.
 
 ---
 
 ## Entity-Level Subscriptions in Java
 
-Subscribe to `MutationEvent`s on an individual entity. The base `MutationEvent` interface exposes only `getEntity()` and `getType()`; before/after values live on the typed subtypes. Use `instanceof` pattern matching to access them:
+Subscribe to `MutationEvent`s on an individual entity. The base `MutationEvent` interface exposes only `getEntity()` and `getType()`; before/after values live on the typed subtypes. Use `instanceof` pattern matching to access them.
+
+`subscribeAsync` (Java `Consumer` overload) delivers events on a coroutine — use it for any work that could be slow or do I/O:
 
 ```java
 var product = new Product(1, "Widget");
 
-var subscription = product.subscribe(event -> {
+var subscription = product.subscribeAsync(event -> {
     if (event instanceof PropertyChanged<?, ?, ?> pc) {
         System.out.println(
             pc.getProperty().getName() + ": " + pc.getOldValue() + " -> " + pc.getNewValue()
@@ -123,7 +127,7 @@ product.close();
 `BatchChanged` is emitted once per `mutateAndPublish` block that net-changed at least one field. It carries a `List<FieldChange>` via `getChanges()`, where each `FieldChange` exposes `getProperty()`, `getOldValue()`, and `getNewValue()`:
 
 ```java
-var subscription = product.subscribe(event -> {
+var subscription = product.subscribeAsync(event -> {
     if (event instanceof PropertyChanged<?, ?, ?> pc) {
         System.out.println(pc.getProperty().getName() + ": " + pc.getOldValue() + " -> " + pc.getNewValue());
     } else if (event instanceof BatchChanged<?, ?> bc) {
@@ -140,7 +144,7 @@ var subscription = product.subscribe(event -> {
 The `MutationEvent.Type` values are `MUTATE`, `PROPERTY_CHANGED`, and `BATCH_CHANGED`. Filter the stream to a single type and read the entity from `getEntity()`:
 
 ```java
-var subscription = product.subscribe(
+var subscription = product.subscribeAsync(
     MutationEvent.Type.PROPERTY_CHANGED,
     event -> System.out.println("Changed: " + event.getEntity().getName())
 );
@@ -222,7 +226,7 @@ reloaded.close();
 Subscribe to config value changes from Java:
 
 ```java
-var subscription = serverName.subscribe(event -> {
+var subscription = serverName.subscribeAsync(event -> {
     if (event instanceof PropertyChanged<?, ?, ?> pc) {
         System.out.println(pc.getOldValue() + " -> " + pc.getNewValue());
     }
@@ -338,7 +342,8 @@ Both methods return a `LirpEventSubscription` handle with a `cancel()` method to
 
 | Concern | Kotlin | Java |
 |---------|--------|------|
-| Subscribe lambda | `suspend (Event) -> Unit` | `Consumer<Event>` |
+| Sync subscribe | `subscribe { (Event) -> Unit }` | Not a `Consumer` — use Kotlin interop |
+| Async subscribe | `subscribeAsync { suspend (Event) -> Unit }` | `subscribeAsync(Consumer<Event>)` |
 | Property access | `product.price` | `product.getPrice()` |
 | Mutation event data | `(event as PropertyChanged).newValue` | `((PropertyChanged) event).getNewValue()` |
 | findById / findFirst | Returns `Optional<T>` | Same — works naturally |
@@ -346,7 +351,8 @@ Both methods return a `LirpEventSubscription` handle with a `cancel()` method to
 | `@Aggregate` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
 | Close | `use { }` block | try-with-resources |
 
-- Use `Consumer` overloads for subscriptions — no Kotlin suspend functions needed from Java
+- Use `subscribeAsync(Consumer<E>)` for async subscriptions from Java — delivers events on a coroutine, no suspend functions needed
+- The synchronous `subscribe` overload takes a Kotlin `Function1`; Java callers that need sync delivery should use Kotlin interop annotations or call from a Kotlin wrapper
 - `getEntities()` (on `CrudEvent`) and `getEntity()` (on `MutationEvent`) replace Kotlin property syntax; mutation before/after values come from the typed subtypes via `getOldValue()` / `getNewValue()`
 - `Optional<T>` from `findById`, `findFirst`, `findByUniqueId` is idiomatic in Java
 - `searchStream(predicate)` returns `java.util.stream.Stream<T>` for Java callers

@@ -209,7 +209,11 @@ When a property changes on a reactive entity, the mutation travels from the sett
 
 ![Event Flow](./images/event-flow.svg)
 
-`FlowEventPublisher` uses Kotlin `SharedFlow` under the hood. Emission is fire-and-forget (`emitAsync`) and runs on the configured coroutine scope. Subscribers receive events asynchronously on their own coroutines — a slow or throwing subscriber does not block other subscribers.
+`FlowEventPublisher` supports two subscription transports:
+- **Synchronous** (`subscribe`): callbacks run inline on the emitting thread before `emitAsync` returns. A slow or throwing sync callback delays the emitting thread; exceptions in sync callbacks are caught and logged so other callbacks still receive the event. Reentrant events from a sync callback on the same publisher are queued and drained breadth-first after the current dispatch completes (a callback that unconditionally re-mutates the same publisher creates an infinite loop and hangs).
+- **Asynchronous** (`subscribeAsync`): actions run on a coroutine dispatcher. A slow async subscriber does not block the emitting thread or other subscribers.
+
+The async bridge (Channel + SharedFlow) is created lazily on the first call to `subscribeAsync`, `changes`, or `subscribe(Flow.Subscriber)`. A publisher with only sync subscribers allocates no coroutine machinery.
 
 LIRP has two event hierarchies:
 
@@ -371,6 +375,33 @@ product.subscribe { ... }  // throws IllegalStateException
 ```
 
 Use `close()` when an entity is being discarded to ensure timely resource cleanup, rather than waiting for garbage collection.
+
+---
+
+## Choosing Between `subscribe` and `subscribeAsync`
+
+LIRP offers two subscription transports. Use the one that fits the work:
+
+| Transport | Method | Delivery | Use when |
+|-----------|--------|----------|----------|
+| **Synchronous** | `subscribe { }` | Inline on the emitting thread, before the mutation returns | Fast in-process work: cache invalidation, audit appends, in-memory index maintenance — anything that must be consistent immediately after the property assignment |
+| **Asynchronous** | `subscribeAsync { }` | On a coroutine dispatcher after the mutation returns | Slow, blocking, or remote work (database writes, HTTP calls, fan-out notifications) — anything that must not block the writer |
+
+```kotlin
+// Sync — runs immediately on the thread that assigns `price`
+product.subscribe { event ->
+    localIndex.invalidate(product.id)   // microseconds, must be visible before the next read
+}
+
+// Async — runs on a coroutine after the assignment returns
+product.subscribeAsync { event ->
+    auditService.record(event)   // may do I/O; must not block the writer
+}
+```
+
+**Reentrancy:** if a sync callback calls `emitAsync` on the same publisher from the same thread, the reentrant event is queued and drained breadth-first after the current dispatch cycle. Two subscribers each receive the original event before either receives the reentrant event. A callback that always re-mutates the same publisher without a terminal condition will loop forever and hang the emitting thread — there is no depth cap.
+
+**Replay and lazy bridge init:** `subscribeAsync` and `changes` arm the async bridge lazily. Events emitted before the first `subscribeAsync`/`changes` call are not buffered for replay. If you use `PublisherConfig.withReplay(n)` and need events buffered from startup, access `publisher.changes` once at initialization to arm the bridge before any emits occur.
 
 ---
 

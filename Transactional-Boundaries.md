@@ -137,7 +137,7 @@ import net.transgressoft.lirp.event.CrudEvent
 
 val repo = SqlRepository(dataSource, Order_LirpTableDef)
 
-repo.subscribe { event ->
+repo.subscribeAsync { event ->
     when (event) {
         is StandardCrudEvent.Conflict<Int, Order> -> {
             val local = event.oldEntities.values.single()    // state we tried to persist
@@ -206,18 +206,19 @@ class Customer(override val id: Int, val name: String) : ReactiveEntityBase<Int,
 }
 
 fun wireOrderCustomerSaga(orderRepo: SqlRepository<Int, Order>, customerRepo: SqlRepository<Int, Customer>) {
-    // Forward: when an Order is created, bump the associated Customer's orderCount
-    orderRepo.subscribe { event ->
+    // Forward: when an Order is created, bump the associated Customer's orderCount.
+    // subscribeAsync delivers on a coroutine so cross-aggregate mutations do not block the writer.
+    orderRepo.subscribeAsync { event ->
         if (event is StandardCrudEvent.Create<Int, Order>) {
             val order = event.entities.values.single()
-            val customer = customerRepo.findById(order.customerId).orElse(null) ?: return@subscribe
+            val customer = customerRepo.findById(order.customerId).orElse(null) ?: return@subscribeAsync
             customer.orderCount += 1   // optimistic mutation; may Conflict later
         }
     }
 
     // Compensation: if the Customer bump hit a Conflict (concurrent writer got there first),
     // roll back the Order creation on our side.
-    customerRepo.subscribe { event ->
+    customerRepo.subscribeAsync { event ->
         if (event is StandardCrudEvent.Conflict<Int, Customer>) {
             val customer = event.entities.values.single()
             orderRepo.search { true }

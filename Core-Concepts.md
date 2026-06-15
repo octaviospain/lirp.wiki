@@ -225,8 +225,15 @@ LIRP has two event hierarchies:
 |------|---------|-------------------|
 | `CREATE` | `add()` | The entity that was added |
 | `DELETE` | `remove()`, `removeAll()`, `clear()` | Entities that were removed |
-| `UPDATE` | JSON reload or replacement | Entities before and after change |
+| `UPDATE` | Replacement (`add()` over an existing id), JSON reload, or — only with `SqlRepository` — in-place entity mutation (see note) | Affected entities (for the mutation case, `oldEntities` is a post-mutation clone, not a pre-mutation snapshot) |
 | `READ` | `search()` query | Entities returned by the search |
+
+**`UPDATE` on in-place mutation is repository-specific.** When an entity's reactive property changes in place (not via `add()`/`remove()`), whether the repository republishes that as a `CrudEvent.UPDATE` depends on the implementation:
+
+- `VolatileRepository` and `JsonFileRepository` do **not** emit `UPDATE` on in-place mutation — observe such changes through the entity's own `MutationEvent` (`PropertyChanged`/`BatchChanged`), which is the contract for property-level change tracking. (`JsonFileRepository` still persists the change via its debounced write; that write is not signalled as a `CrudEvent`.)
+- `SqlRepository` **does** emit `UPDATE` on in-place mutation, via its `onEntityMutated` override, so repository-level subscribers (e.g. projection maps) can react over the `CrudEvent` channel without holding per-entity subscriptions.
+
+Custom `PersistentRepositoryBase` subclasses can opt in to the same behaviour by overriding `onEntityMutated` to call `publisher.emitAsync(StandardCrudEvent.Update(entity, entity.clone()))`. The base implementation is a no-op.
 
 ```kotlin
 // Accessing entities in a CrudEvent

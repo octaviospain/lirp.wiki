@@ -273,6 +273,39 @@ On failure:
 3. A new debounce cycle is scheduled to retry (skipped if the repository is closing).
 4. The exception is re-thrown so callers (`close()`) can observe the failure.
 
+### Async Error Handler (`onError`)
+
+Async failures used to be observable only through the logs. Every persistent repository now accepts an optional `onError` handler so callers can react to failures that would otherwise be swallowed inside a coroutine.
+
+```kotlin
+val repo = SqlRepository<Int, Album>(
+    dataSource,
+    Album_LirpTableDef,
+    onError = LirpErrorHandler { throwable, ctx ->
+        metrics.increment("lirp.flush.error", "repo" to ctx.repository)
+        alerting.notify("${ctx.operation} on ${ctx.repository} failed: ${throwable.message}")
+    }
+)
+```
+
+- **Notify-only.** The framework logs the failure first, then invokes the handler. The handler observes and reacts; it cannot retry, abort, or otherwise alter control flow.
+- **Opt-in, fully backward-compatible.** The parameter defaults to `null`. With no handler configured the behavior is exactly the previous log-only behavior — configuring `onError` is the only change in behavior.
+- **Handler failures are swallowed.** An exception thrown by the handler is logged and discarded; a misbehaving handler can never break the framework (for example, it cannot kill the event-drain coroutine). Coroutine cancellation is rethrown rather than routed to the handler.
+
+The handler is invoked for three failure surfaces, and a `CoroutineExceptionHandler` backstop is installed on the async scopes so an uncaught coroutine failure routes into the same path instead of vanishing:
+
+| Surface | When | `LirpErrorContext.operation` |
+|---------|------|------------------------------|
+| Debounced persistence flush | `writePending()` ultimately fails for a flush cycle | `FLUSH` |
+| Event-channel drain | A `flow.emit` in the publisher drain coroutine throws | `EMIT` |
+| `subscribeAsync` action | A per-subscription async action throws (see below) | `EMIT` |
+
+The handler receives the throwable plus a `LirpErrorContext(operation, entityIds, repository)`. The fields deliberately mirror the structured-logging MDC keys (`lirp.operation`, `lirp.entityId`, `lirp.repository`) so the callback and the accompanying log line describe the same failure. Only entity identity is included — never full entity field values — to avoid leaking payload data on error paths. For the batch flush surface `entityIds` is empty, because a single flush cycle covers many entities.
+
+**Per-subscription handler.** `subscribeAsync(action, onError)` attaches an error handler scoped to that one subscription. It is independent of the repository-level handler: when the action throws, only the per-subscription handler is invoked; omitting it (the single-argument overload) keeps log-only behavior and does not fall through to the repository handler.
+
+**Not routed to `onError`.** Optimistic-lock conflict-recovery per-attempt failures remain log-only and continue to surface through the existing `StandardCrudEvent.RecoveryFailed` event after the recovery attempts are exhausted (see [Optimistic Locking](SQL-Persistence#optimistic-locking)). Synchronous callback failures (`dispatchSync`) keep their existing catch-log-and-continue behavior.
+
 ### close() Guarantee
 
 Calling `close()` performs a **synchronous final flush**:

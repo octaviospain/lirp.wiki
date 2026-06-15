@@ -151,6 +151,8 @@ val repo = ProductJsonFileRepository(
 
 **Important:** `close()` is fire-and-forget. Any pending dirty state is flushed asynchronously. Do not rely on the write having completed by the time `close()` returns.
 
+Because the debounced flush runs on a background coroutine, a serialization or I/O failure would otherwise be log-only. Pass an optional `onError: LirpErrorHandler?` to `JsonFileRepository` (default `null`) to be notified — after the framework logs — when an async flush fails. It is notify-only and fully backward-compatible. See [Async Error Handler](Persistence#async-error-handler-onerror) for the full contract.
+
 ---
 
 ## Framework Serializer

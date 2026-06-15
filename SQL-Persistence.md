@@ -219,8 +219,20 @@ val repo = SqlRepository<Int, Product>(
 
 `SqlRepository` exposes exactly two public constructors:
 
-- `SqlRepository(dataSource: DataSource, tableDef: SqlTableDef<R>, loadOnInit: Boolean = true)` — the repository borrows a caller-owned `DataSource` and never closes it.
-- `SqlRepository(jdbcUrl: String, tableDef: SqlTableDef<R>, poolSize: Int = 10, schema: String? = null, loadOnInit: Boolean = true)` — the repository builds and owns a HikariCP pool, closing it on `close()`.
+- `SqlRepository(dataSource: DataSource, tableDef: SqlTableDef<R>, loadOnInit: Boolean = true, onError: LirpErrorHandler? = null)` — the repository borrows a caller-owned `DataSource` and never closes it.
+- `SqlRepository(jdbcUrl: String, tableDef: SqlTableDef<R>, poolSize: Int = 10, schema: String? = null, loadOnInit: Boolean = true, onError: LirpErrorHandler? = null)` — the repository builds and owns a HikariCP pool, closing it on `close()`.
+
+Both accept an optional trailing `onError: LirpErrorHandler?` (default `null`). It is a notify-only handler invoked — after the framework logs — when an async failure (such as a debounced flush) would otherwise be swallowed inside a coroutine; with `null` the behavior is log-only. See [Async Error Handler](Persistence#async-error-handler-onerror) for the full contract, the `LirpErrorContext` payload, and the per-subscription `subscribeAsync(action, onError)` variant.
+
+```kotlin
+val repo = SqlRepository<Int, Product>(
+    dataSource,
+    Product_LirpTableDef,
+    onError = LirpErrorHandler { throwable, ctx ->
+        log.warn(throwable) { "${ctx.operation} failed for ${ctx.repository}" }
+    }
+)
+```
 
 There is **no** constructor that takes `username` / `password` (or a `LirpContext`) directly. To inject credentials, build the `DataSource` yourself and pass it to the first constructor.
 

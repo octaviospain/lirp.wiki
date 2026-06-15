@@ -406,6 +406,19 @@ product.subscribeAsync { event ->
 }
 ```
 
+**Observing async subscriber failures.** When a sync callback throws, the exception is caught and logged inline so the other callbacks still receive the event. An async subscriber runs on a coroutine after the mutation returns, so a throw there would otherwise be swallowed inside the dispatcher. Pass an optional handler to be notified — after the framework logs — when that subscriber's action throws:
+
+```kotlin
+product.subscribeAsync(
+    action = { event -> auditService.record(event) },
+    onError = LirpErrorHandler { throwable, ctx ->
+        alerting.notify("subscriber on ${ctx.repository} failed: ${throwable.message}")
+    }
+)
+```
+
+The handler is scoped to that one subscription and is independent of any repository-level handler; the single-argument `subscribeAsync { … }` overload keeps log-only behavior. The same `LirpErrorHandler` mechanism also surfaces persistence-flush and event-emission failures when configured on a repository. See [Async Error Handler (`onError`)](Persistence#async-error-handler-onerror) for the full contract, the `LirpErrorContext` payload, and the `LirpOperation` surfaces.
+
 **Reentrancy:** if a sync callback calls `emitAsync` on the same publisher from the same thread, the reentrant event is queued and drained breadth-first after the current dispatch cycle. Two subscribers each receive the original event before either receives the reentrant event. A callback that always re-mutates the same publisher without a terminal condition will loop forever and hang the emitting thread — there is no depth cap.
 
 **Replay and lazy bridge init:** `subscribeAsync` and `changes` arm the async bridge lazily. Events emitted before the first `subscribeAsync`/`changes` call are not buffered for replay. If you use `PublisherConfig.withReplay(n)` and need events buffered from startup, access `publisher.changes` once at initialization to arm the bridge before any emits occur.

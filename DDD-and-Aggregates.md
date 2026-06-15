@@ -79,6 +79,76 @@ child.parentTenant.resolve()  // Optional[Tenant(name=Root)]
 
 Use `optionalAggregate` for self-referential hierarchies (parent-child trees, org charts, threaded comments where a root has no predecessor). Required references keep `aggregate()`.
 
+### Polymorphic "Exactly One of N" References via `polymorphicAggregate`
+
+Some references point at *exactly one of several* entity types — a scheduled post attaches one of an image, a video, or a link; a ledger line credits one of several account kinds. The hand-rolled version is N nullable `optionalAggregate` properties plus manual "exactly one is non-null" checks and a cast at every read. `polymorphicAggregate` collapses that into a single primitive: one property declares all the arms, enforces the exactly-one-non-null invariant, and exposes a generated typed accessor that resolves to the active target with no manual casting.
+
+Each arm is declared with `arm<K, E>("label") { fkProvider }`, naming the target type, a unique label, and the nullable FK provider. The owning entity keeps one nullable scalar per arm:
+
+```kotlin
+data class ImageAsset(override val id: Int, val url: String) : ReactiveEntityBase<Int, ImageAsset>() {
+    override val uniqueId = "image-$id"
+    override fun clone() = copy()
+}
+data class VideoAsset(override val id: Int, val url: String, val durationSec: Int) : ReactiveEntityBase<Int, VideoAsset>() {
+    override val uniqueId = "video-$id"
+    override fun clone() = copy()
+}
+data class LinkAsset(override val id: Int, val href: String) : ReactiveEntityBase<Int, LinkAsset>() {
+    override val uniqueId = "link-$id"
+    override fun clone() = copy()
+}
+
+class ScheduledPost(
+    override val id: Long,
+    val caption: String,
+    val imageId: Int? = null,
+    val videoId: Int? = null,
+    val linkId: Int? = null
+) : ReactiveEntityBase<Long, ScheduledPost>() {
+
+    // Exactly one of imageId / videoId / linkId must be non-null.
+    val attachment by polymorphicAggregate(
+        arm<Int, ImageAsset>("image", onDelete = CascadeAction.CASCADE) { imageId },
+        arm<Int, VideoAsset>("video", onDelete = CascadeAction.CASCADE) { videoId },
+        arm<Int, LinkAsset>("link", onDelete = CascadeAction.DETACH) { linkId }
+    )
+
+    override val uniqueId = "post-$id"
+    override fun clone() = ScheduledPost(id, caption, imageId, videoId, linkId)
+}
+```
+
+**The exactly-one invariant** is checked lazily — when the active target is resolved and, as a hard gate, immediately before the entity is added to a persistent repository. Adding a post with zero or with two-or-more arms set throws `IllegalStateException` at `add()` time:
+
+```kotlin
+postRepo.add(ScheduledPost(1L, "launch", imageId = 10))                 // ok — exactly one arm
+postRepo.add(ScheduledPost(2L, "oops"))                                 // throws — no arm set
+postRepo.add(ScheduledPost(3L, "oops", imageId = 10, linkId = 20))      // throws — two arms set
+```
+
+**Resolving the active target — typed.** For each `polymorphicAggregate` property, KSP generates a sealed union named `{Entity}{Property}Arm` with one `data class` subtype per arm carrying an exactly-typed `entity`, plus an `activeArm()` extension that dispatches on the active label in a single atomic scan. Calling it requires casting the property's `resolution()` to the generated sealed type (KSP cannot inject a member into the existing entity class, so the typed accessor is reached through this one cast):
+
+```kotlin
+@Suppress("UNCHECKED_CAST")
+val active = (post.attachment.resolution() as PolymorphicResolution<ScheduledPostAttachmentArm>).activeArm()
+
+val description = when (active) {
+    is ScheduledPostAttachmentArm.Image -> "image ${active.entity.url}"          // entity: ImageAsset
+    is ScheduledPostAttachmentArm.Video -> "video ${active.entity.durationSec}s" // entity: VideoAsset
+    is ScheduledPostAttachmentArm.Link  -> "link ${active.entity.href}"          // entity: LinkAsset
+}
+```
+
+The `when` is exhaustive over the arms — adding an arm to the declaration adds a subtype, and the compiler flags every non-exhaustive `when`. For the untyped path, `post.attachment.resolve()` returns the active entity as the base `IdentifiableEntity`, and `post.attachment.resolution().resolveActiveLabel()` returns the active arm's label.
+
+**Key points:**
+
+- **Arm labels become subtype names.** Each label must be a unique, non-blank, valid Kotlin identifier (it is uppercased into a `data class` name and used as the `when` discriminator). Choose a label distinct from the target type's simple name to avoid shadowing in the generated file — for example label `"image"` for target `ImageAsset`.
+- **Per-arm cascade.** Each arm carries its own `onDelete` (default `DETACH`); arms target different types and may need different cascade semantics. KSP emits one foreign key per arm into the entity's generated table definition, so SQL-side `ON DELETE` enforcement applies per arm exactly as for single `aggregate()` references.
+- **Resolution reflects live registry state.** `resolve()` / `activeArm()` throw `IllegalStateException` if the active arm's FK is set but its target entity is not present in the bound registry — a deliberate, documented divergence from `optionalAggregate.resolve()` (which returns `Optional.empty()`): an active arm pointing at a missing entity is an invariant violation, not an absent optional.
+- **KSP required.** Like `@Aggregate`, the typed accessor, per-arm foreign keys, and registry binding are produced by the `lirp-ksp` processor. Without it the property still enforces the runtime exactly-one invariant but no SQL metadata or sealed union is generated.
+
 ---
 
 ## Reference Resolution

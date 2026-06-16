@@ -4,13 +4,20 @@ This page covers LIRP's Domain-Driven Design features: aggregate references, col
 
 ---
 
-## Aggregate References
+## Single-Entity References via `@ToOneAggregate`
 
-In DDD, an aggregate root owns and controls access to related entities. LIRP models these relationships with the `@Aggregate` annotation combined with the `aggregate()` property delegate.
+In DDD, an aggregate root owns and controls access to related entities. LIRP models single-entity FK references with the `@ToOneAggregate` annotation placed directly on the persisted FK scalar property.
 
-An aggregate reference holds the ID of the referenced entity and resolves it lazily from the registered repository. No foreign-key fields or join queries — just a property that looks like any other:
+`@ToOneAggregate(target = TargetClass::class, onDelete = ..., bubbleUp = ...)` on a scalar property tells KSP to:
+- Emit a `ForeignKeyDef` entry in the generated `_LirpTableDef.foreignKeys()`.
+- Emit a `RefEntry` in the generated `_LirpRefAccessor` so cascade and bubble-up run automatically.
+- Generate a navigation extension accessor in `{Entity}_LirpToOneExtAccessor.kt`.
+
+The scalar property name must end with `Id`. KSP strips the suffix to derive the accessor name:
+`companyId` → accessor `company`; `liabilityInsuranceCompanyId` → accessor `liabilityInsuranceCompany`.
 
 ```kotlin
+@PersistenceMapping
 data class Category(override val id: Int, var label: String, initialDescription: String = "") :
     ReactiveEntityBase<Int, Category>() {
 
@@ -20,68 +27,66 @@ data class Category(override val id: Int, var label: String, initialDescription:
     override fun clone() = Category(id, label, description)
 }
 
-data class Product(override val id: Int, var name: String, val categoryId: Int, initialPrice: Double = 0.0) :
+@PersistenceMapping
+data class Product(override val id: Int, var name: String, initialPrice: Double = 0.0) :
     ReactiveEntityBase<Int, Product>() {
 
     var price: Double by reactiveProperty(initialPrice)
 
-    @Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
-    val category by aggregate<Int, Category> { categoryId }
+    // @ToOneAggregate on the FK scalar — KSP generates val Product.category: ReactiveEntityReference<Int, Category>
+    @ToOneAggregate(target = Category::class, bubbleUp = true, onDelete = CascadeAction.DETACH)
+    var categoryId: Int by reactiveProperty(0)
 
     override val uniqueId = "product-$id"
-    override fun clone() = Product(id, name, categoryId, price)
+    override fun clone() = Product(id, name, price)
 }
 ```
 
-The `aggregate<Int, Category> { categoryId }` delegate:
-- Takes the key type (`Int`) and the referenced entity type (`Category`)
-- Takes a lambda that returns the current ID from the owning entity (`{ categoryId }`)
-- Implements the `ReactiveEntityReference<Int, Category>` interface
-
-The delegate is bound to the `Category` registry automatically when `Product` is added to its repository.
-
-> **KSP required:** `@Aggregate` requires the `lirp-ksp` processor applied via the KSP Gradle plugin. Without it, the annotation has no effect at runtime.
-
-### Optional References via `optionalAggregate`
-
-Not every aggregate reference is required. A self-referencing hierarchy has a root with no parent; an optional link between two aggregates leaves the child unresolved until the parent is chosen. For these cases, LIRP provides a sibling of `aggregate()` that accepts a nullable ID provider:
+**Navigation — import required.** The generated extension accessor lives in a KSP-generated file and is not a member of the entity class. Import it before navigating:
 
 ```kotlin
-import net.transgressoft.lirp.persistence.optionalAggregate
+import net.transgressoft.yourapp.product.category  // generated accessor — import required
 
+val resolved: Optional<Category> = product.category.resolve()
+val refId: Int = product.category.referenceId
+```
+
+IDEs suggest the import automatically. A compile error `Unresolved reference: category` after migration means the import is missing.
+
+**Nullability determines optional vs. required:** A nullable scalar (`Int?`) produces an optional reference — `resolve()` returns `Optional.empty()` when the FK is null. A non-nullable scalar (`Int`) produces a required reference. No explicit optionality parameter is needed.
+
+> **KSP required:** `@ToOneAggregate` requires the `lirp-ksp` processor applied via the KSP Gradle plugin. Without it, no extension accessor or FK metadata is generated.
+
+### Optional FK scalars
+
+A nullable scalar automatically produces an optional reference:
+
+```kotlin
+@PersistenceMapping(name = "tenants")
 class Tenant(
     override val id: UUID,
-    val name: String,
-    val parentTenantId: UUID? = null
-) : ReactiveEntityBase<UUID, Tenant>() {
+    parentTenantId: UUID? = null
+) : ReactiveEntityBase<UUID, Tenant>(), Auditable, SoftDeletable {
 
-    @Aggregate(onDelete = CascadeAction.DETACH)
-    @Transient
-    val parentTenant by optionalAggregate<UUID, Tenant> { parentTenantId }
+    // Nullable scalar → optional reference; resolve() returns Optional.empty() for root tenants
+    @ToOneAggregate(target = Tenant::class, onDelete = CascadeAction.DETACH)
+    var parentTenantId: UUID? by reactiveProperty(parentTenantId)
 
     override val uniqueId = "tenant-$id"
-    override fun clone() = Tenant(id, name, parentTenantId)
+    override fun clone() = Tenant(id, parentTenantId)
 }
+```
 
-val root = Tenant(id = UUID.randomUUID(), name = "Root")
-val child = Tenant(id = UUID.randomUUID(), name = "Child", parentTenantId = root.id)
+```kotlin
+import net.transgressoft.yourapp.tenant.parentTenant
 
 root.parentTenant.resolve()   // Optional.empty — root has no parent
 child.parentTenant.resolve()  // Optional[Tenant(name=Root)]
 ```
 
-**Key differences from `aggregate()`:**
-
-- `optionalAggregate` accepts `() -> K?` (a nullable ID provider); `aggregate` accepts `() -> K`.
-- `resolve()` returns `Optional.empty()` when the provider returns `null` — no exception.
-- Cascade and bubble-up operations are safely skipped when the FK is null; there is no "phantom deleted parent" case.
-- The returned delegate is still an `AggregateRefDelegate<K, E>`; `isOptional` is `true` so downstream code (for example, schema generators) can distinguish nullable references.
-
-Use `optionalAggregate` for self-referential hierarchies (parent-child trees, org charts, threaded comments where a root has no predecessor). Required references keep `aggregate()`.
-
 ### Polymorphic "Exactly One of N" References via `polymorphicAggregate`
 
-Some references point at *exactly one of several* entity types — a scheduled post attaches one of an image, a video, or a link; a ledger line credits one of several account kinds. The hand-rolled version is N nullable `optionalAggregate` properties plus manual "exactly one is non-null" checks and a cast at every read. `polymorphicAggregate` collapses that into a single primitive: one property declares all the arms, enforces the exactly-one-non-null invariant, and exposes a generated typed accessor that resolves to the active target with no manual casting.
+Some references point at *exactly one of several* entity types — a scheduled post attaches one of an image, a video, or a link; a ledger line credits one of several account kinds. The hand-rolled version is N nullable scalars plus manual "exactly one is non-null" checks and a cast at every read. `polymorphicAggregate` collapses that into a single primitive: one property declares all the arms, enforces the exactly-one-non-null invariant, and exposes a generated typed accessor that resolves to the active target with no manual casting.
 
 Each arm is declared with `arm<K, E>("label") { fkProvider }`, naming the target type, a unique label, and the nullable FK provider. The owning entity keeps one nullable scalar per arm:
 
@@ -145,15 +150,15 @@ The `when` is exhaustive over the arms — adding an arm to the declaration adds
 **Key points:**
 
 - **Arm labels become subtype names.** Each label must be a unique, non-blank, valid Kotlin identifier (it is uppercased into a `data class` name and used as the `when` discriminator). Choose a label distinct from the target type's simple name to avoid shadowing in the generated file — for example label `"image"` for target `ImageAsset`.
-- **Per-arm cascade.** Each arm carries its own `onDelete` (default `DETACH`); arms target different types and may need different cascade semantics. KSP emits one foreign key per arm into the entity's generated table definition, so SQL-side `ON DELETE` enforcement applies per arm exactly as for single `aggregate()` references.
-- **Resolution reflects live registry state.** `resolve()` / `activeArm()` throw `IllegalStateException` if the active arm's FK is set but its target entity is not present in the bound registry — a deliberate, documented divergence from `optionalAggregate.resolve()` (which returns `Optional.empty()`): an active arm pointing at a missing entity is an invariant violation, not an absent optional.
-- **KSP required.** Like `@Aggregate`, the typed accessor, per-arm foreign keys, and registry binding are produced by the `lirp-ksp` processor. Without it the property still enforces the runtime exactly-one invariant but no SQL metadata or sealed union is generated.
+- **Per-arm cascade.** Each arm carries its own `onDelete` (default `DETACH`); arms target different types and may need different cascade semantics. KSP emits one foreign key per arm into the entity's generated table definition, so SQL-side `ON DELETE` enforcement applies per arm exactly as for single `@ToOneAggregate` references.
+- **Resolution reflects live registry state.** `resolve()` / `activeArm()` throw `IllegalStateException` if the active arm's FK is set but its target entity is not present in the bound registry — a deliberate, documented divergence from an optional reference (which returns `Optional.empty()`): an active arm pointing at a missing entity is an invariant violation, not an absent optional.
+- **KSP required.** Like `@ToOneAggregate`, the typed accessor, per-arm foreign keys, and registry binding are produced by the `lirp-ksp` processor. Without it the property still enforces the runtime exactly-one invariant but no SQL metadata or sealed union is generated.
 
 ---
 
 ## Reference Resolution
 
-Call `resolve()` on the reference property to look up the referenced entity from its repository:
+Call `resolve()` on the generated extension accessor to look up the referenced entity from its repository:
 
 ```kotlin
 @LirpRepository
@@ -168,7 +173,7 @@ class CategoryRepository : VolatileRepository<Int, Category>("Categories") {
 @LirpRepository
 class ProductRepository : VolatileRepository<Int, Product>("Products") {
     fun create(id: Int, name: String, categoryId: Int): Product {
-        val product = Product(id, name, categoryId)
+        val product = Product(id, name).also { it.categoryId = categoryId }
         add(product)
         return product
     }
@@ -179,6 +184,10 @@ val productRepo = ProductRepository()
 
 val electronics = categoryRepo.create(1, "Electronics")
 val product = productRepo.create(10, "Laptop", categoryId = 1)
+```
+
+```kotlin
+import net.transgressoft.yourapp.product.category  // generated accessor
 
 // Resolution looks up the Category from its registered repository
 val resolved: Optional<Category> = product.category.resolve()
@@ -187,15 +196,17 @@ resolved.ifPresent { println("Category: ${it.label}") }  // prints: Category: El
 
 `resolve()` always performs a fresh lookup — there is no caching. If the referenced entity is removed from its repository after the product was added, `resolve()` returns `Optional.empty()`.
 
-The delegate must be bound before `resolve()` can return a result. Binding happens automatically when the owning entity (`Product`) is first added to a repository.
+The accessor delegate must be bound before `resolve()` can return a result. Binding happens automatically when the owning entity (`Product`) is first added to a repository.
 
 ---
 
 ## Bubble-Up Propagation
 
-When `bubbleUp = true` on `@Aggregate`, mutations to the referenced entity are forwarded to the referencing entity's subscribers as `AggregateMutationEvent`. This lets Product subscribers react to Category changes without subscribing to the Category directly:
+When `bubbleUp = true` on `@ToOneAggregate`, mutations to the referenced entity are forwarded to the referencing entity's subscribers as `AggregateMutationEvent`. This lets Product subscribers react to Category changes without subscribing to the Category directly:
 
 ```kotlin
+import net.transgressoft.yourapp.product.category  // generated accessor
+
 val product = productRepo.create(10, "Laptop", categoryId = 1)
 
 product.subscribe { event ->
@@ -243,9 +254,23 @@ See [Typed Per-Property Subscriptions](Core-Concepts#typed-per-property-subscrip
 
 ---
 
-## Collection References
+## Collection References via `@ToManyAggregates`
 
-LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. Each factory returns a standard Kotlin stdlib collection type that also implements `AggregateCollectionRef` internally, giving access to the underlying reference IDs when needed:
+LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. Each factory returns a standard Kotlin stdlib collection type that also implements `AggregateCollectionRef` internally, giving access to the underlying reference IDs when needed.
+
+Use `@ToManyAggregates` on the navigation property:
+
+```kotlin
+class Playlist(override val id: Long, val name: String, val trackIds: List<Int>) :
+    ReactiveEntityBase<Long, Playlist>() {
+
+    @ToManyAggregates(onDelete = CascadeAction.CASCADE)
+    val tracks by aggregateList<Int, Track>(trackIds)
+
+    override val uniqueId = "playlist-$id"
+    override fun clone() = Playlist(id, name, trackIds)
+}
+```
 
 | Delegate | Return type | Mutability | Ordering | Uniqueness |
 |----------|------------|-----------|----------|------------|
@@ -278,8 +303,7 @@ class TrackRepository : VolatileRepository<Int, Track>("Tracks") {
 class Playlist(override val id: Long, val name: String, val trackIds: List<Int>) :
     ReactiveEntityBase<Long, Playlist>() {
 
-    @Aggregate(onDelete = CascadeAction.CASCADE)
-    @Transient
+    @ToManyAggregates(onDelete = CascadeAction.CASCADE)
     val tracks by aggregateList<Int, Track>(trackIds)
 
     override val uniqueId = "playlist-$id"
@@ -315,43 +339,15 @@ val ids = (playlist.tracks as AggregateCollectionRef<*, *>).referenceIds
 `aggregateSet` returns a `Set<E>` — elements are unique and order is not guaranteed:
 
 ```kotlin
-data class Album(override val id: Int, val title: String) : ReactiveEntityBase<Int, Album>() {
-    override val uniqueId = "album-$id"
-    override fun clone() = copy()
-}
-
-@LirpRepository
-class AlbumRepository : VolatileRepository<Int, Album>("Albums") {
-    fun create(id: Int, title: String) = Album(id, title).also { add(it) }
-}
-
 class Artist(override val id: Long, val name: String, val albumIds: Set<Int>) :
     ReactiveEntityBase<Long, Artist>() {
 
-    @Aggregate(onDelete = CascadeAction.NONE)
-    @Transient
+    @ToManyAggregates(onDelete = CascadeAction.NONE)
     val albums by aggregateSet<Int, Album>(albumIds)
 
     override val uniqueId = "artist-$id"
     override fun clone() = Artist(id, name, albumIds)
 }
-
-@LirpRepository
-class ArtistRepository : VolatileRepository<Long, Artist>("Artists") {
-    fun create(id: Long, name: String, albumIds: Set<Int>) =
-        Artist(id, name, albumIds).also { add(it) }
-}
-
-val albumRepo = AlbumRepository()
-val artistRepo = ArtistRepository()
-
-albumRepo.create(1, "OK Computer")
-albumRepo.create(2, "Kid A")
-
-val artist = artistRepo.create(100L, "Radiohead", setOf(1, 2))
-// Standard Set<Album> — iteration, size, contains, all collection operations
-val resolvedAlbums: Set<Album> = artist.albums.toSet()
-val albumCount: Int = artist.albums.size
 ```
 
 > **Note:** For read-only delegates, `copy()` or a shallow copy in `clone()` is sufficient — there is no mutable backing field that could cause the `mutateAndPublish` equality check to fail.
@@ -367,16 +363,6 @@ Use mutable delegates when the collection must support runtime `add`/`remove`/`c
 `mutableAggregateList` returns a `MutableList<E>` preserving insertion order and allowing duplicate IDs. The full standard `MutableList` API is available — including indexed access, `set`, `add(index, element)`, `removeAt`, `subList`, and `listIterator`. Every mutation emits exactly one `MutationEvent` on the owning entity. Pass the serializable ID field as `initialIds` — the delegate manages its own backing store from that point on. For persistence, read IDs back via the `AggregateCollectionRef` cast:
 
 ```kotlin
-data class Track(override val id: Int, val title: String) : ReactiveEntityBase<Int, Track>() {
-    override val uniqueId = "track-$id"
-    override fun clone() = copy()
-}
-
-@LirpRepository
-class TrackRepository : VolatileRepository<Int, Track>("Tracks") {
-    fun create(id: Int, title: String) = Track(id, title).also { add(it) }
-}
-
 @Serializable
 data class Playlist(
     override val id: Long,
@@ -384,7 +370,7 @@ data class Playlist(
     val trackIds: List<Int> = emptyList()
 ) : ReactiveEntityBase<Long, Playlist>() {
 
-    @Aggregate(onDelete = CascadeAction.CASCADE)
+    @ToManyAggregates(onDelete = CascadeAction.CASCADE)
     val tracks by mutableAggregateList<Int, Track>(trackIds)
 
     override val uniqueId = "playlist-$id"
@@ -397,41 +383,6 @@ data class Playlist(
     }
     override fun hashCode() = 31 * (31 * id.hashCode() + name.hashCode()) + tracks.referenceIds.hashCode()
 }
-
-@LirpRepository
-class PlaylistRepository : VolatileRepository<Long, Playlist>("Playlists") {
-    fun create(id: Long, name: String) = Playlist(id, name).also { add(it) }
-}
-
-val trackRepo = TrackRepository()
-val playlistRepo = PlaylistRepository()
-
-val t1 = trackRepo.create(1, "Paranoid Android")
-val t2 = trackRepo.create(2, "Karma Police")
-val t3 = trackRepo.create(3, "No Surprises")
-
-val playlist = playlistRepo.create(10L, "Favorites")
-
-// Subscribe to mutation events on the playlist
-playlist.subscribe { event ->
-    val ids = (event.entity.tracks as AggregateCollectionRef<*, *>).referenceIds
-    println("Playlist mutated: referenceIds = $ids")
-}
-
-playlist.tracks.add(t1)             // prints: Playlist mutated: referenceIds = [1]
-playlist.tracks.add(t2)             // prints: Playlist mutated: referenceIds = [1, 2]
-playlist.tracks.remove(t1)          // prints: Playlist mutated: referenceIds = [2]
-
-// Standard MutableList<Track> operations — all emit exactly one MutationEvent
-playlist.tracks.add(t3)             // add at end
-playlist.tracks[0]                  // indexed access — resolves from registry on demand
-playlist.tracks[0] = t1             // replace at index — MutationEvent emitted
-playlist.tracks.removeAt(0)         // remove by position — MutationEvent emitted
-playlist.tracks.add(1, t2)          // insert at position — MutationEvent emitted
-
-// Reference IDs for persistence
-val ids = (playlist.tracks as AggregateCollectionRef<*, *>).referenceIds
-// ids == current backing ID list
 ```
 
 #### mutableAggregateSet
@@ -446,7 +397,7 @@ data class Artist(
     val albumIds: Set<Int> = emptySet()
 ) : ReactiveEntityBase<Long, Artist>() {
 
-    @Aggregate(onDelete = CascadeAction.NONE)
+    @ToManyAggregates(onDelete = CascadeAction.NONE)
     val albums by mutableAggregateSet<Int, Album>(albumIds)
 
     override val uniqueId = "artist-$id"
@@ -503,7 +454,7 @@ The `onDelete` parameter works the same as for single references. The **default 
 
 ### Limitations
 
-- **Bubble-up is not supported** for collection references. Only single `aggregate()` delegates support `bubbleUp = true`.
+- **Bubble-up is not supported** for collection references. Only `@ToOneAggregate` delegates support `bubbleUp = true`.
 - **KSP required:** The `lirp-ksp` processor must be applied. It generates `collectionEntries` in the KSP-produced `LirpRefAccessor` class, which `RegistryBase` uses to bind and cascade the collection delegates automatically. KSP also emits the per-collection junction descriptor (`<Parent>_<Property>_LirpJunctionTableDef`) and the typed `JunctionAccessor` that `SqlRepository` needs for read/write of the junction table. KSP recognizes both immutable (`aggregateList`/`aggregateSet`) and mutable (`mutableAggregateList`/`mutableAggregateSet`) delegates — no hand-written accessor needed for either variant. All four cascade modes and `bubbleUp` rejection apply identically to both.
 - **Backing field convention:** the lambda passed to `aggregateList { … }` / `aggregateSet { … }` must be a bare identifier naming a `var List<K>` / `var Set<K>` (or their mutable variants) declared on the same class — this is the field LIRP loads junction rows into. Anonymous initializers (`emptyList()`, `setOf(1, 2)`, constructor parameters used directly) trigger a `KSP[FK-04]` compile error.
 
@@ -511,7 +462,7 @@ The `onDelete` parameter works the same as for single references. The **default 
 
 ## Cascade Configuration
 
-`@Aggregate` accepts an `onDelete` parameter that controls what happens when the referencing entity (`Product`) is removed from its repository. The same value drives **two independent enforcement layers**:
+`@ToOneAggregate` and `@ToManyAggregates` both accept an `onDelete` parameter that controls what happens when the referencing entity is removed from its repository. The same value drives **two independent enforcement layers**:
 
 1. **App-side cascade** — `RegistryBase` applies the action to peer repositories before the parent delete commits. This is what fires `CrudEvent`s, runs bubble-up unsubscribe, and lets `RESTRICT` raise an `IllegalStateException` synchronously.
 2. **SQL-side foreign-key cascade** — `SqlRepository` emits the matching `ON DELETE` clause on the entity's FK column (single refs) or junction table (collection refs). The database engine enforces referential integrity even if the application crashes mid-cascade or external SQL bypasses LIRP.
@@ -520,35 +471,35 @@ The mapping is symmetric: `CASCADE` ↔ `ON DELETE CASCADE`, `RESTRICT` ↔ `ON 
 
 `JsonFileRepository` does not enforce FK constraints at write time — the `JsonFkPolicy` setting controls how dangling refs encountered during load are handled. See [JSON Persistence — JsonFkPolicy](JSON-Persistence#jsonfkpolicy).
 
-### CascadeAction.DETACH (default)
+### CascadeAction.DETACH (default for `@ToOneAggregate`)
 
-Cancels any active bubble-up subscription to the referenced entity. The referenced entity remains in its own repository untouched:
+Cancels any active bubble-up subscription to the referenced entity. The referenced entity remains in its own repository untouched. Maps to `ON DELETE SET NULL` at the SQL level, so the FK scalar must be nullable:
 
 ```kotlin
-@Aggregate(bubbleUp = true, onDelete = CascadeAction.DETACH)
-val category by aggregate<Int, Category> { categoryId }
+@ToOneAggregate(target = Category::class, bubbleUp = true, onDelete = CascadeAction.DETACH)
+var categoryId: Int? by reactiveProperty(null)
 ```
 
-> **SQL constraint:** `DETACH` maps to `ON DELETE SET NULL`, which requires the backing scalar to be nullable. KSP enforces this at compile time — `@Aggregate(onDelete = DETACH) val order by aggregate { orderId }` over a non-nullable `var orderId: Long` produces a clear `KSP[FK-03]` error pointing at the annotation. Make `orderId: Long?` or pick a different `CascadeAction` (`RESTRICT`, `CASCADE`, or `NONE`).
+> **SQL constraint:** `DETACH` maps to `ON DELETE SET NULL`, which requires the backing scalar to be nullable. KSP enforces this at compile time — `@ToOneAggregate(onDelete = DETACH)` over a non-nullable `var orderId: Long` produces a clear `KSP[FK-03]` error pointing at the annotation. Make `orderId: Long?` or pick a different `CascadeAction`.
 
 ### CascadeAction.CASCADE
 
 Removes the referenced entity from its own repository when the referencing entity is deleted. Useful for owned relationships where the child has no meaning without the parent:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.CASCADE)
-val thumbnail by aggregate<Int, ProductImage> { thumbnailId }
+@ToOneAggregate(target = ProductImage::class, onDelete = CascadeAction.CASCADE)
+var thumbnailId: Int by reactiveProperty(0)
 ```
 
-Deletion is unconditional — no reference counting. If multiple products reference the same image, each deletion will attempt to remove it independently.
+Deletion is unconditional — no reference counting. If multiple entities reference the same target, each deletion will attempt to remove it independently.
 
 ### CascadeAction.RESTRICT
 
-Prevents deletion if the referenced entity is still referenced by other entities. Throws `IllegalStateException` at deletion time:
+Prevents deletion if the referenced entity is still referenced. Throws `IllegalStateException` at deletion time:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.RESTRICT)
-val primarySupplier by aggregate<Int, Supplier> { supplierId }
+@ToOneAggregate(target = Supplier::class, onDelete = CascadeAction.RESTRICT)
+var primarySupplierId: Int by reactiveProperty(0)
 ```
 
 Use `RESTRICT` to enforce referential integrity at the application level — protecting shared entities from accidental removal.
@@ -558,8 +509,8 @@ Use `RESTRICT` to enforce referential integrity at the application level — pro
 Takes no action on the referenced entity and leaves any active bubble-up subscription in place. Bubble-up cleanup becomes the caller's responsibility:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.NONE)
-val auditLog by aggregate<Long, AuditLog> { auditLogId }
+@ToOneAggregate(target = AuditLog::class, onDelete = CascadeAction.NONE)
+var auditLogId: Long by reactiveProperty(0L)
 ```
 
 ---
@@ -572,7 +523,7 @@ Annotating a repository class with `@LirpRepository` and applying the KSP plugin
 @LirpRepository
 class ProductRepository : VolatileRepository<Int, Product>("Products") {
     fun create(id: Int, name: String, categoryId: Int): Product {
-        val product = Product(id, name, categoryId)
+        val product = Product(id, name).also { it.categoryId = categoryId }
         add(product)
         return product
     }
@@ -584,7 +535,7 @@ When `ProductRepository()` is constructed:
 2. It provides the entity class (`Product`) to register against
 3. The repository is registered in the active `LirpContext`
 
-After registration, `aggregate` delegates on `Product` entities can be resolved against the `ProductRepository` — no manual wiring.
+After registration, `@ToOneAggregate` delegates on `Product` entities can be resolved against the `ProductRepository` — no manual wiring.
 
 **Duplicate registration** for the same entity type throws `IllegalStateException` at construction time. Calling `close()` on the repository deregisters it, allowing a new instance to be created.
 
@@ -599,7 +550,7 @@ Repositories register themselves in a `LirpContext`. The default context (`LirpC
 val categoryRepo = CategoryRepository()
 val productRepo = ProductRepository()
 
-// aggregate resolution works because both repos are in the same context
+// @ToOneAggregate resolution works because both repos are in the same context
 ```
 
 ### Test Isolation

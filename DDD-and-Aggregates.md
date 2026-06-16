@@ -84,6 +84,22 @@ root.parentTenant.resolve()   // Optional.empty — root has no parent
 child.parentTenant.resolve()  // Optional[Tenant(name=Root)]
 ```
 
+### Computed-key references (delegate form)
+
+The scalar form above is the recommended default and covers the common case where the FK is a stored
+property. When the reference key must be **computed** (derived from other fields rather than read from
+a single persisted scalar), keep the `by aggregate { … }` / `by optionalAggregate { … }` delegate and
+annotate it with `@ToOneAggregate`:
+
+```kotlin
+@ToOneAggregate(target = Category::class, onDelete = CascadeAction.DETACH, bubbleUp = true)
+val category by aggregate<Int, Category> { computeCategoryId() }
+```
+
+In this form the `val` is itself the navigation member, so no extension accessor is generated and the
+scalar `Id`-suffix rule does not apply. Optionality follows the factory: `aggregate { … }` is required,
+`optionalAggregate { … }` is optional. Cascade and `bubbleUp` behave exactly as in the scalar form.
+
 ### Polymorphic "Exactly One of N" References via `polymorphicAggregate`
 
 Some references point at *exactly one of several* entity types — a scheduled post attaches one of an image, a video, or a link; a ledger line credits one of several account kinds. The hand-rolled version is N nullable scalars plus manual "exactly one is non-null" checks and a cast at every read. `polymorphicAggregate` collapses that into a single primitive: one property declares all the arms, enforces the exactly-one-non-null invariant, and exposes a generated typed accessor that resolves to the active target with no manual casting.
@@ -258,7 +274,7 @@ See [Typed Per-Property Subscriptions](Core-Concepts#typed-per-property-subscrip
 
 LIRP provides four collection delegate types for modeling entities that hold collections of related IDs. Each factory returns a standard Kotlin stdlib collection type that also implements `AggregateCollectionRef` internally, giving access to the underlying reference IDs when needed.
 
-Use `@ToManyAggregates` on the navigation property:
+`@ToManyAggregates` is **collection-only** — placing it on a single (non-collection) reference is a compile error directing you to `@ToOneAggregate`, so the to-one/to-many split is enforced at build time. Use `@ToManyAggregates` on the navigation property:
 
 ```kotlin
 class Playlist(override val id: Long, val name: String, val trackIds: List<Int>) :

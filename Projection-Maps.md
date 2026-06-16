@@ -194,6 +194,8 @@ The FX projections coalesce all bucket changes triggered by one source event int
 
 For value-transform projections, `valueTransform` runs on the **background thread** that delivered the source event — the computed `V` is staged off the FX thread and only the final mirror happens in the pulse. The transform must therefore be pure and thread-agnostic: it must not touch JavaFX properties or scene-graph nodes.
 
+When the bucket value `V` must be built from JavaFX observables (e.g. `SimpleSetProperty`, `ReadOnlyBooleanWrapper.bind(...)`), use the **two-phase form** instead — see below.
+
 ### Value-Transform FX Projections
 
 Add a trailing `valueTransform` lambda to map each bucket to a derived value, producing an `ObservableMap<PK, V>` (aggregate or registry source):
@@ -212,6 +214,44 @@ val statsByAlbum by registryFxProjectionMap(trackRepo, { it.albumName }) { album
 ```
 
 As with the `lirp-core` value-transform, the transform is recomputed only for the buckets a given delta touches, and a bucket whose last entity is removed drops its key (the transform is never run over an empty list).
+
+### Two-Phase FX Value Transform
+
+When the bucket value `V` involves JavaFX observables — for example, constructing a `SimpleSetProperty` or calling `.bind(...)` on a `ReadOnlyBooleanWrapper` — it is unsafe to build the value on the background thread. JavaFX requires all observable-property graph modifications to occur on the FX Application Thread.
+
+Use the two-phase overloads to split the work across threads:
+
+- `dataTransform(PK, List<E>) -> D` — runs on the **background thread**. Extracts a pure, thread-safe intermediate value (plain data) from the bucket. Must not touch any JavaFX property or scene-graph node.
+- `fxFactory(PK, D) -> V` — runs on the **FX Application Thread** inside the flush pulse, once per changed bucket. Receives the intermediate value and constructs the final `V`. Safe to build `SimpleSetProperty`, call `.bind(...)`, etc.
+
+```kotlin
+class AlbumFxView(albumName: String, items: List<AudioItem>) {
+    val trackSet = SimpleSetProperty(FXCollections.observableSet(items.toHashSet()))
+    val hasTracks = ReadOnlyBooleanWrapper().also { it.bind(trackSet.emptyProperty().not()) }
+}
+
+// Aggregate source:
+val albumViews by fxProjectionMap(
+    ::audioItems,
+    AudioItem::albumName,
+    dataTransform = { pk, items -> items.toList() },  // runs off FX thread
+    fxFactory = { pk, items -> AlbumFxView(pk, items) }  // runs on FX thread
+)
+
+// Registry source:
+val albumViews: ObservableMap<String, AlbumFxView> by registryFxProjectionMap(
+    trackRepo,
+    { it.albumName },
+    dataTransform = { pk, items -> items.toList() },
+    fxFactory = { pk, items -> AlbumFxView(pk, items) }
+)
+```
+
+The same two-phase signature is available on `fxMultiKeyProjectionMap` and `registryFxMultiKeyProjectionMap`.
+
+If `fxFactory` throws for a bucket, the failure is logged (bucket key included) and that one bucket is skipped; the remaining buckets in the same pulse still flush.
+
+> **Replaces the data-only-then-rewrap workaround.** Before these overloads existed, a common pattern was to return plain data from `valueTransform` and then listen to the projection's `MapChangeListener` on the FX thread to rewrap the data into a JavaFX-property-backed type. That approach is leaky: it requires consumers to manage their own change-listener lifecycle outside the projection. The `fxFactory` overloads eliminate this need — the rewrap step is now declared inside the factory and executed on the correct thread automatically.
 
 ### Multi-Key FX Projections
 

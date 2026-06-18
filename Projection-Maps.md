@@ -322,6 +322,97 @@ Kotlin callers should use `by fxProjectionMap(...)` (and the `fxMultiKeyProjecti
 
 The source delegate **must be declared before** the projection in the entity class body so that the `::property` reference is resolved correctly at delegation time.
 
+## Observable Value-Transform Projections — `addOnEntriesChangedListener`
+
+All four core value-transform projection maps and their four FX counterparts implement `ObservableProjectionMap<PK, V>`, which exposes a per-entry change listener carrying both the old **and** new transformed value for each affected projection key.
+
+### `ProjectionEntryChange<PK, V>`
+
+Each listener invocation receives a `List<ProjectionEntryChange<PK, V>>` — one list per source delta, containing one entry per projection key whose transformed value changed. `ProjectionEntryChange` encodes the change type via nullability:
+
+| `oldValue` | `newValue` | Meaning |
+|------------|------------|---------|
+| `null` | non-null | The key was added (create) |
+| non-null | non-null | The key's value was replaced (update) |
+| non-null | `null` | The key was removed (delete) |
+
+### Registering and deregistering a listener
+
+```kotlin
+val projection: ObservableProjectionMap<String, AlbumSummary> =
+    registryProjectionMap(trackRepo, { it.albumName }) { album, tracks ->
+        AlbumSummary(album, tracks.size)
+    }
+
+val registration = projection.addOnEntriesChangedListener { changes ->
+    for (change in changes) {
+        when {
+            change.oldValue == null -> println("created: ${change.key} -> ${change.newValue}")
+            change.newValue == null -> println("deleted: ${change.key}")
+            else -> println("updated: ${change.key}: ${change.oldValue} -> ${change.newValue}")
+        }
+    }
+}
+
+// Later — deregister the listener without closing the projection:
+registration.close()
+```
+
+### Replay on subscription
+
+When `addOnEntriesChangedListener` is called, the listener is invoked once synchronously with the current entries as adds (all with `oldValue = null`) so a late subscriber observes the full current state immediately. Subsequent source mutations then fire incrementally.
+
+### Delivery guarantees
+
+- **Batched per delta** — one listener invocation per source delta, carrying all per-key changes for that delta. A multi-key re-bucketing that affects several projection keys delivers them together, not one-by-one.
+- **Same thread as the mutation** — listeners fire on the thread that mutated the source, in registration order.
+- **Multiple listeners** — any number of listeners may be registered; each is independent.
+- **`AutoCloseable` deregistration** — closing the returned `AutoCloseable` removes the listener without affecting other listeners or the projection itself.
+- **`close()` clears listeners** — closing the projection (`CloseableProjectionMap.close()`) also clears all listeners and releases the source subscription.
+
+### Availability
+
+`addOnEntriesChangedListener` is available on the **value-transform** variants of both core and FX projections:
+
+| Projection | Module | Factory |
+|-----------|--------|---------|
+| `TransformedProjectionMap` | lirp-core | `projectionMap(source, keyExtractor) { pk, items -> V }` |
+| `TransformedRegistryProjectionMap` | lirp-core | `registryProjectionMap(registry, keyExtractor) { pk, items -> V }` |
+| `TransformedMultiKeyProjectionMap` | lirp-core | `multiKeyProjectionMap(source, keyExtractor) { pk, items -> V }` |
+| `TransformedMultiKeyRegistryProjectionMap` | lirp-core | `registryMultiKeyProjectionMap(registry, keyExtractor) { pk, items -> V }` |
+| `TransformedFxProjectionMap` | lirp-fx | `fxProjectionMap(source, keyExtractor) { pk, items -> V }` |
+| `TransformedRegistryFxProjectionMap` | lirp-fx | `registryFxProjectionMap(registry, keyExtractor) { pk, items -> V }` |
+| `TransformedFxMultiKeyProjectionMap` | lirp-fx | `fxMultiKeyProjectionMap(source, keyExtractor) { pk, items -> V }` |
+| `TransformedRegistryFxMultiKeyProjectionMap` | lirp-fx | `registryFxMultiKeyProjectionMap(registry, keyExtractor) { pk, items -> V }` |
+
+FX value-transform maps expose `addOnEntriesChangedListener` **alongside** their existing `ObservableMap`/`MapChangeListener` surface, so a consumer has a single core-level listener API across both layers.
+
+### Identity projection maps — deliberate exclusion
+
+The identity projection maps (`ProjectionMap`, `RegistryProjectionMap`, `MultiKeyProjectionMap`, `MultiKeyRegistryProjectionMap`) do **not** implement `ObservableProjectionMap` and do not expose `addOnEntriesChangedListener`. This is a deliberate design decision, not an oversight.
+
+Identity maps do not cache a per-key value. Their buckets hold `List<E>` directly in the backing map. To emit `ProjectionEntryChange<PK, List<E>>` with correct old/new bucket contents, the implementation would need to retain a copy of the previous bucket for each key on every mutation. The `ProjectionCore` engine fires its `onBucketsChanged` notification **after** the backing map has already been mutated, so the old bucket contents are no longer available at notification time without additional retention.
+
+This extra per-key retention cost is not justified for the identity maps — the primary consumer motivating the interface is a downstream registry that tracks one derived object per **transformed** bucket value, which only value-transform maps provide. For bucket-set change notifications on identity maps, use `addOnBucketsChangedListener`.
+
+### Repository subscription vs. projection entries-changed listener
+
+Repository and aggregate-root subscriptions (`registry.subscribe { event: CrudEvent -> … }` or `entity.subscribe { event: MutationEvent -> … }`) and the projection entries-changed listener serve different purposes:
+
+| | Repository/aggregate-root subscription | Projection entries-changed listener |
+|---|---|---|
+| **Key** | Entity id | Projection key (bucket) |
+| **Payload** | The entity (source of truth) | The grouped/transformed value (derived view) |
+| **Use when** | Reacting to individual entity lifecycle — an entity was created, updated, or deleted | Reacting to derived-view changes — a bucket's transformed value changed after re-keying, filtering, or transform |
+| **Granularity** | One event per entity mutation | One list per source delta, containing all affected projection keys |
+
+The two surfaces are not relabelings of each other:
+
+- **Fan-out:** A single entity `CrudEvent` (one entity mutation) can produce **multiple** `ProjectionEntryChange` entries when the entity's multi-key extractor assigns it to several projection keys.
+- **Coalescing:** Several entity `CrudEvent`s affecting the same projection key coalesce into a single bucket delta — the listener fires once per source flush, not once per entity.
+
+Subscribing to both simultaneously is valid and produces no double-delivery. Closing the projection (via `close()`) releases the projection listener independently from the repository subscription — each can be torn down on its own lifecycle.
+
 ## Thread Safety
 
 All projection maps use `ConcurrentSkipListMap` as the backing bucket store (value-transform views cache derived values in a `ConcurrentHashMap`). Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection or registry mutates from a different thread concurrently with iteration, including concurrent multi-key key-set churn.

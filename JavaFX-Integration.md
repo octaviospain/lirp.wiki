@@ -38,7 +38,7 @@ Returns an `FxAggregateSet` that implements `ObservableSet<E>` and `AggregateCol
 val playlists by fxAggregateSet<Int, Playlist>(initialPlaylistIds)
 ```
 
-### fxProjectionMap
+### fxProjection
 
 See [Projection Maps](Projection-Maps) for full documentation, usage examples, and Java interop.
 

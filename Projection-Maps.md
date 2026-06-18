@@ -385,7 +385,20 @@ When `addOnEntriesChangedListener` is called, the listener is invoked once synch
 | `TransformedFxMultiKeyProjection` | lirp-fx | `fxMultiKeyProjection(source, keyExtractor) { pk, items -> V }` |
 | `TransformedRegistryFxMultiKeyProjection` | lirp-fx | `registryFxMultiKeyProjection(registry, keyExtractor) { pk, items -> V }` |
 
-FX value-transform maps expose `addOnEntriesChangedListener` **alongside** their existing `ObservableMap`/`MapChangeListener` surface, so a consumer has a single core-level listener API across both layers.
+The four FX value-transform factories return `FxObservableProjection<PK, V>` — a single interface extending **both** JavaFX `ObservableMap<PK, V>` and `ObservableProjection<PK, V>`. A caller therefore keeps both subscription styles directly on the returned value, with no cast:
+
+```kotlin
+val albumStats: FxObservableProjection<String, AlbumStats> =
+    fxProjection(::audioItems, AudioItem::albumName) { pk, items -> AlbumStats(pk, items.size) }
+
+// JavaFX-native: bind to controls / observe per-entry map changes
+albumStats.addListener(MapChangeListener { change -> /* update controls */ })
+
+// Value-carrying CRUD stream: old + new transformed value per key
+val registration = albumStats.addOnEntriesChangedListener { changes -> /* drive a derived registry */ }
+```
+
+This gives a consumer a single core-level listener API across both layers while preserving the full FX `ObservableMap`/`MapChangeListener` surface.
 
 ### Identity projection maps — deliberate exclusion
 

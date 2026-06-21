@@ -218,6 +218,55 @@ Example for `MyEntity(id = 1, name = "Alice", items = [10, 20])`:
 
 `LirpEntitySerializer` does not affect `@Serializable` entities — they continue to use their plugin-generated serializer unchanged.
 
+### Contextual serializers for non-`@Serializable` field types
+
+By default `LirpEntitySerializer` resolves the serializer for each nested field type (constructor parameters and reactive-property values) via reflective lookup, which only finds built-in serializers and compile-time `@Serializable` types. An entity therefore cannot be persisted if one of its field types is neither — constructing the serializer throws `SerializationException: Serializer for class 'X' is not found`.
+
+This blocks two legitimate cases:
+
+- **Field types you do not own** — `java.time.Duration`, locale/currency value types, or other third-party types that cannot be annotated with `@Serializable`.
+- **Domain models kept serialization-framework-free** — hexagonal/DDD layering where you want to register serialization knowledge at the persistence boundary rather than annotate the domain types.
+
+Pass a `SerializersModule` to `lirpSerializer()` (or the `LirpEntitySerializer` constructor) and register a [contextual serializer](https://github.com/Kotlin/kotlinx.serialization/blob/master/docs/serializers.md#contextual-serialization) for each such type. This is the JSON counterpart of the SQL `ColumnConverter` escape hatch — see [SQL Mappings](SQL-Mappings).
+
+```kotlin
+// A domain value type the consumer chooses not to annotate
+class Coordinate(val latitude: Double, val longitude: Double)
+
+object CoordinateSerializer : KSerializer<Coordinate> {
+    override val descriptor = buildClassSerialDescriptor("Coordinate") {
+        element<Double>("latitude")
+        element<Double>("longitude")
+    }
+    override fun serialize(encoder: Encoder, value: Coordinate) =
+        encoder.encodeStructure(descriptor) {
+            encodeDoubleElement(descriptor, 0, value.latitude)
+            encodeDoubleElement(descriptor, 1, value.longitude)
+        }
+    override fun deserialize(decoder: Decoder): Coordinate =
+        decoder.decodeStructure(descriptor) { /* read latitude / longitude */ }
+}
+
+class Place(override val id: Int, val origin: Coordinate) : ReactiveEntityBase<Int, Place>() {
+    override val uniqueId get() = id.toString()
+    override fun clone() = Place(id, origin)
+}
+
+val module = SerializersModule { contextual(Coordinate::class, CoordinateSerializer) }
+val serializer = lirpSerializer(Place(0, Coordinate(0.0, 0.0)), module)
+
+val repo = JsonFileRepository(
+    file = File("places.json"),
+    mapSerializer = MapSerializer(Int.serializer(), serializer)
+)
+```
+
+The module is consulted at every nested-field resolution site: constructor parameters, reactive-property values resolved through the reflection fallback (entities whose module does not apply `lirp-ksp`), and `fxObject` (`ObjectProperty<T>`) scalars. Aggregate-collection keys are unaffected — they are constrained to the supported ID types (`Int`, `Long`, `String`, `UUID`).
+
+The parameter defaults to an empty module, so existing call sites are unchanged: with no contextual serializer registered, resolution falls back to the reflective built-in/`@Serializable` lookup exactly as before.
+
+> **`SerializersModule` vs. `repositorySerializersModule`** — register *field-type* contextual serializers in the module passed to `lirpSerializer()`. The `repositorySerializersModule` constructor parameter of `JsonFileRepository` is for the *entity*-level concern of [polymorphic hierarchies](#polymorphic-serialization).
+
 ### KSP-Accelerated FxScalar Access
 
 Entities with JavaFX property delegates (`fxString()`, `fxInteger()`, `fxDouble()`, `fxFloat()`, `fxLong()`, `fxBoolean()`, `fxObject()`) require `LirpEntitySerializer` to read and write values through the underlying JavaFX property. By default this uses `java.lang.reflect.Method`, which requires `--add-opens` JVM flags.

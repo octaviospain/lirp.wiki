@@ -1,6 +1,6 @@
 # SQL Mappings
 
-This page is the mapping reference for `lirp-sql`: how Kotlin types become SQL columns. It covers the supported column types, how properties are excluded or deferred, custom `ColumnConverter`s for domain types, `@Embeddable` value objects, `@ElementCollection`, the `@PersistenceCreator` factory redirect, the `@Indexed` secondary-index annotation, and the per-dialect UUID storage contract. For repository construction, CRUD, and lifecycle see [SQL Persistence](SQL-Persistence); for foreign keys and junction tables see [SQL Schema and Relationships](SQL-Schema-and-Relationships).
+This page is the mapping reference for `lirp-sql`: how Kotlin types become SQL columns. It covers the supported column types, how properties are excluded or deferred, custom `ColumnConverter`s for domain types, `@Embeddable` value objects, `@ElementCollection`, the `@PersistenceCreator` factory redirect, construction-free mapping of entities with non-public constructors, the `@Indexed` secondary-index annotation, and the per-dialect UUID storage contract. For repository construction, CRUD, and lifecycle see [SQL Persistence](SQL-Persistence); for foreign keys and junction tables see [SQL Schema and Relationships](SQL-Schema-and-Relationships).
 
 > On this page:
 > - [Supported Column Types](#supported-column-types)
@@ -9,6 +9,7 @@ This page is the mapping reference for `lirp-sql`: how Kotlin types become SQL c
 > - [Embeddable value objects](#embeddable-value-objects)
 > - [Element collections](#element-collections)
 > - [`@PersistenceCreator`](#persistencecreator)
+> - [Construction-free mapping of non-public entities](#construction-free-mapping-of-non-public-entities)
 > - [`@Indexed`](#indexed)
 > - [UUID storage across dialects](#uuid-storage-across-dialects)
 >
@@ -538,6 +539,114 @@ be allowed and omitted from the generated call.
 **Requires the `lirp-ksp` processor.** Without KSP applied, the annotation has no effect and
 `fromRow` continues to call the primary constructor. The annotation uses
 `AnnotationRetention.BINARY`, so it is read at compile time and never visible to runtime reflection.
+
+---
+
+## Construction-free mapping of non-public entities
+
+`SqlTableDef.fromRow` must return a **fully constructed** entity, which forces the table definition
+to call the entity's primary constructor. That is fine when the table definition and the entity live
+in the same module. But a clean *mapping-only persistence module* layout keeps reactive entities —
+and their `internal` or `private` constructors — in one module and the SQL mapping in a separate,
+opt-in module, so that `lirp-sql` never sits on the entity module's compile classpath. Across that
+module wall a non-public constructor is unreachable, and `fromRow` cannot compile without exposing a
+public construction factory the domain author did not want.
+
+`RawConstructibleTableDef<E>` removes that requirement. It is an opt-in `SqlTableDef` sub-interface
+that delegates construction to the entity's own module instead of building the instance inside
+`fromRow`:
+
+- The table definition supplies only the constructor argument **values** via `constructorParams(row,
+  table)`, plus the entity's binary name via `entityClassName`. Its inherited `fromRow` is never
+  called — the default throws.
+- `SqlRepository` builds the instance through a `LirpRawConstructor` **co-located with the entity** —
+  resolved by appending `_LirpRawConstructor` to `entityClassName` and loading it with
+  `Class.forName`, the same convention used for the other generated accessors. Living in the entity's
+  module, it alone reaches the non-public constructor.
+- Remaining `var` / reactive-backed fields are still populated through the entity's
+  `LirpRawInitializer`, exactly as for a `fromRow`-based table definition.
+
+This makes the SQL bulk-load path symmetric with the reflective JSON construction path, which already
+builds entities through their primary constructor. The delegation is applied on **both**
+row-materialising paths: the initial bulk load and the optimistic-lock recovery re-`SELECT` (where a
+canonical row is rebuilt after a conflict).
+
+**The entity module** declares the entity with its non-public constructor and hand-authors the
+co-located constructor SPI:
+
+```kotlin
+package com.example.domain
+
+class AudioTrack internal constructor(
+    override val id: Int,
+    val title: String,
+    val durationMillis: Long
+) : ReactiveEntityBase<Int, AudioTrack>() {
+    override val uniqueId get() = "track-$id"
+    override fun clone() = AudioTrack(id, title, durationMillis)
+}
+
+// Co-located with the entity, so it reaches the internal constructor. Resolved at load time by the
+// _LirpRawConstructor Class.forName convention, so it must be a top-level class in the entity's
+// package with a public no-arg constructor.
+class AudioTrack_LirpRawConstructor : LirpRawConstructor<AudioTrack> {
+    override fun construct(params: Map<String, Any?>): AudioTrack =
+        AudioTrack(
+            id = params["id"] as Int,
+            title = params["title"] as String,
+            durationMillis = params["durationMillis"] as Long
+        )
+}
+```
+
+**The separate persistence module** maps the entity without ever touching its constructor:
+
+```kotlin
+package com.example.persistence
+
+object AudioTrackTableDef : RawConstructibleTableDef<AudioTrack> {
+    override val tableName = "audio_tracks"
+    override val entityClassName = "com.example.domain.AudioTrack"
+    override val columns = listOf(
+        ColumnDef("id", ColumnType.IntType, nullable = false, primaryKey = true),
+        ColumnDef("title", ColumnType.VarcharType(200), nullable = false, primaryKey = false),
+        ColumnDef("duration_millis", ColumnType.LongType, nullable = false, primaryKey = false)
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    override fun constructorParams(row: ResultRow, table: Table): Map<String, Any?> {
+        val cols = table.columns.associateBy { it.name }
+        return mapOf(
+            "id" to row[cols["id"]!! as Column<Int>],
+            "title" to row[cols["title"]!! as Column<String>],
+            "durationMillis" to row[cols["duration_millis"]!! as Column<Long>]
+        )
+    }
+
+    override fun toParams(entity: AudioTrack, table: Table): Map<Column<*>, Any?> { /* column → value */ }
+    override fun applyRow(entity: AudioTrack, row: ResultRow, table: Table) { /* refresh mutable fields */ }
+    override fun applyScalarRow(
+        entity: AudioTrack, row: ResultRow, table: Table, rawInit: LirpRawInitializer<AudioTrack>
+    ) { /* restore non-constructor fields, or no-op when all state is constructor-supplied */ }
+
+    // fromRow is inherited and intentionally throws — construction goes through the SPI.
+}
+```
+
+The keys in `constructorParams` are **constructor parameter names**, matched by name inside
+`LirpRawConstructor.construct`. Only constructor parameters need to be present; every other field is
+restored afterward by `applyScalarRow`. Optional constructor parameters may be omitted to fall back
+to their declared defaults. An `@Version` optimistic-lock column carried as a constructor parameter
+is rebuilt the same way, so the recovery path reconstructs the canonical version too.
+
+**Missing SPI is fail-loud.** If a `RawConstructibleTableDef` declares an `entityClassName` whose
+`_LirpRawConstructor` is not on the classpath, the load fails with a clear error naming the expected
+class — the SPI is mandatory once the construction-delegation opt-in is declared.
+
+**KSP generation of `_LirpRawConstructor` is not yet provided** — hand-author the class as shown for
+now. Entities mapped by a KSP-generated `_LirpTableDef` call the primary constructor directly and do
+not need this SPI; reach for `RawConstructibleTableDef` only when a hand-written table definition
+cannot see the entity's constructor.
 
 ---
 

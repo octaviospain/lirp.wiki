@@ -6,6 +6,7 @@ This page is the mapping reference for `lirp-sql`: how Kotlin types become SQL c
 > - [Supported Column Types](#supported-column-types)
 > - [Column exclusion and deferral](#column-exclusion-and-deferral)
 > - [Custom column converters](#custom-column-converters)
+> - [Default column converters](#default-column-converters)
 > - [Embeddable value objects](#embeddable-value-objects)
 > - [Element collections](#element-collections)
 > - [`@PersistenceCreator`](#persistencecreator)
@@ -34,7 +35,7 @@ This page is the mapping reference for `lirp-sql`: how Kotlin types become SQL c
 | `java.math.BigDecimal` | `ColumnType.DecimalType(precision, scale)` |
 | Any `enum class` | `ColumnType.EnumType(fqn)` |
 
-Properties with types outside this list trigger a KSP error at compile time — no silent schema mismatches at runtime. Domain types not in the table above (`java.nio.file.Path`, `java.time.Duration`, custom value wrappers) can still be persisted by routing them through a [custom column converter](#custom-column-converters).
+Properties with types outside this list either resolve to a [built-in default converter](#default-column-converters) (several common JDK value types — `java.nio.file.Path`, `java.time.Duration`, `java.net.URI`, … — are mapped automatically) or, for any other domain type, are routed through a [custom column converter](#custom-column-converters). A type that matches neither triggers a KSP error at compile time — no silent schema mismatches at runtime.
 
 > Declaring an entity with `UUID` as its ID type, and the trade-offs vs `Int`/`Long`, are covered in [Core Concepts — Entity ID Types](Core-Concepts#entity-id-types).
 
@@ -152,6 +153,68 @@ Both failures surface as `logger.error()` diagnostics that name the converter FQ
 ### JSON persistence
 
 `ColumnConverter` is currently consumed by the SQL persistence path only. JSON-backed entities (`JsonFileRepository`) continue to rely on `kotlinx.serialization` (`KSerializer<T>`) for non-scalar fields — a converter declared on an entity that is also persisted to JSON will not automatically apply to the JSON round-trip until a consumer-supplied `KSerializer` is provided for the same domain type.
+
+---
+
+## Default column converters
+
+Several common JDK value types are mapped **automatically** — without a `@PersistenceProperty(converter = …)` annotation and without any registration. When a scalar property's declared type matches one of the types below and carries no explicit converter, KSP binds the built-in converter exactly as if you had annotated the property by hand: the same `sqlType` refinement, `fromSql` on read, and `toSql` on write. The converters ship in `lirp-api` (`net.transgressoft.lirp.persistence`) as `object` singletons, so they are on every consumer's compile classpath.
+
+| Kotlin / JDK type | Built-in converter | Stored as |
+|-------------------|--------------------|-----------|
+| `java.nio.file.Path` | `PathColumnConverter` | `TEXT` (URI form) |
+| `java.time.Duration` | `DurationColumnConverter` | `BIGINT` (nanoseconds) |
+| `java.time.Instant` | `InstantColumnConverter` | `TEXT` (ISO-8601) |
+| `java.time.OffsetDateTime` | `OffsetDateTimeColumnConverter` | `TEXT` (ISO-8601) |
+| `java.net.URI` | `UriColumnConverter` | `TEXT` |
+| `java.net.URL` | `UrlColumnConverter` | `TEXT` |
+| `java.math.BigInteger` | `BigIntegerColumnConverter` | `TEXT` (base-10) |
+
+```kotlin
+@PersistenceMapping
+data class AudioItem(
+    override val id: Int,
+    val path: Path,          // → TEXT, via PathColumnConverter
+    val length: Duration,    // → BIGINT nanoseconds, via DurationColumnConverter
+    val homepage: URI?       // → nullable TEXT, via UriColumnConverter (null preserved)
+) : ReactiveEntityBase<Int, AudioItem>() {
+    override val uniqueId get() = "$id"
+    override fun clone() = copy()
+}
+```
+
+No converter declaration, no `@PersistenceProperty` — `SqlRepository<Int, AudioItem>` reads and writes these columns transparently.
+
+### Overriding a default
+
+A consumer-supplied converter for the same type **always wins**. Declare `@PersistenceProperty(converter = MyPathConverter::class)` on the property and the built-in is bypassed entirely — the defaults are a zero-config baseline you can opt out of per column.
+
+```kotlin
+@PersistenceMapping
+data class AudioItem(
+    override val id: Int,
+    @PersistenceProperty(converter = PlainPathConverter::class) val path: Path   // built-in PathColumnConverter not used here
+) : ReactiveEntityBase<Int, AudioItem>()
+```
+
+### Hint refinement and embedded leaves
+
+`length` / `precision` / `scale` hints refine a default-converter column exactly as they refine an [explicit converter](#hint-refinement): `@PersistenceProperty(length = 1024) val path: Path` stores the path in `VARCHAR(1024)` instead of `TEXT`.
+
+Default converters also apply to bare scalar **leaves inside an [`@Embeddable`](#embeddable-value-objects)**: `@Embedded val media: Media`, where `Media` has a `Path` field, flattens to a `media_path TEXT` column without any annotation on the leaf.
+
+### Where defaults do not apply
+
+- Like explicit converters, defaults are suppressed on the **primary-key**, **`@Version`**, and **`@Aggregate` FK** columns, whose scalar type is dictated by their role rather than a value mapping.
+- Types lirp already maps natively — `LocalDate`, `LocalDateTime`, `UUID`, `BigDecimal` — have **no** built-in converter; they go through the [direct type-inference](#supported-column-types) path instead, so they are intentionally absent from the table above.
+- Like all `ColumnConverter`s, the defaults are consumed by the SQL persistence path only — see [JSON persistence](#json-persistence) below.
+
+### Round-trip semantics
+
+- **`Path`** is stored in its URI form (`Path.toUri()`), so absolute paths round-trip across operating systems; a reloaded value equals `Paths.get(original.toUri())` (separators are canonicalised) rather than the original instance.
+- **`Duration`** is stored as a nanosecond `BIGINT`, lossless for any duration up to roughly ±292 years and free of the floating-point error a fractional-seconds mapping would introduce.
+- **`URL`** reads back through `URI(raw).toURL()` to avoid the deprecated blocking `URL(String)` constructor; compare persisted URLs by their string form, since `URL.equals` triggers host resolution.
+- **`Instant`**, **`OffsetDateTime`**, **`URI`**, and **`BigInteger`** round-trip losslessly through their canonical string forms.
 
 ---
 
@@ -306,6 +369,8 @@ class MediaEntity(
 ```
 
 Generates `media_name TEXT` and `media_path TEXT` (the `path` column type comes from `PathConverter.sqlType`, prefixed by `media_`).
+
+A leaf whose type matches a [built-in default converter](#default-column-converters) (a bare `Path`, `Duration`, `URI`, …) is auto-bound inside an `@Embeddable` too — no `@PersistenceProperty` annotation on the leaf is required.
 
 ### Cross-module usage
 

@@ -25,7 +25,8 @@ The JavaFX equivalents share the same shape with `fx`-prefixed factory names (`f
 All implementations:
 - **Lazy initialization** — source subscription and initial state build on the first access
 - **Incremental updates** — only the affected bucket key changes on each source add/remove
-- **Natural key ordering** — `ConcurrentSkipListMap` backing preserves sorted keys with CME-free iteration under concurrent reads
+- **Natural key ordering** — `ConcurrentSkipListMap` backing preserves sorted bucket *keys* with CME-free iteration under concurrent reads
+- **Per-bucket entry ordering** — an optional `entryOrdering: Comparator<E>?` on the registry factory keeps each bucket's `List<E>` sorted incrementally (see [Per-Bucket Entry Ordering](#per-bucket-entry-ordering))
 - **Read-only** — mutation methods throw `UnsupportedOperationException`; all mutations flow through the source collection
 - **Empty bucket cleanup** — removing the last entity from a group removes the key entirely
 
@@ -115,6 +116,49 @@ val itemsByGenre = registryMultiKeyProjection(trackRepo) { it.genres }
 Available on both aggregate (`multiKeyProjection`) and registry (`registryMultiKeyProjection`) sources, and composes with the value-transform (`registryMultiKeyProjection(repo) { it.genres } { genre, items -> ... }`).
 
 > **Aggregate-source limitation:** as with the single-key `Projection`, an in-place mutation of an entity's key set on an *aggregate* source (a reactive property change with no add/remove on the collection) is not reflected, because aggregate `CollectionChangeEvent`s carry only added/removed elements. The registry-source variant reflects in-place key changes through its `UPDATE` path.
+
+### Per-Bucket Entry Ordering
+
+By default, each bucket's `List<E>` keeps insertion order. Pass an `entryOrdering: Comparator<E>` to have the registry projection maintain each bucket sorted by that comparator — incrementally, without re-sorting the entire bucket on every change:
+
+```kotlin
+// Single-key: each album's tracks sorted alphabetically by title
+val itemsByAlbum = registryProjection(
+    trackRepo,
+    keyExtractor = { it.albumName },
+    entryOrdering = compareBy { it.title }
+)
+// itemsByAlbum["Jazz"] -> [AudioItem("Alpha"), AudioItem("Beta"), AudioItem("Zeta")]
+
+// Multi-key: each genre's tracks sorted by title
+val itemsByGenre = registryMultiKeyProjection(
+    trackRepo,
+    keyExtractor = { it.genres },
+    entryOrdering = compareBy { it.title }
+)
+```
+
+Ordering semantics:
+
+- **Sorted insert** — a new entity is inserted at its correct position via binary search; equal elements keep arrival order (stable-after-equals).
+- **Incremental remove** — removing an entity leaves the rest in their sorted positions without re-sorting.
+- **In-place sort-key mutation** — if an entity's sort key changes (e.g. a `title` update that does not change the bucket key), the projection repositions it within the bucket automatically.
+- **Null / omitted** — `entryOrdering = null` (the default) keeps today's insertion-order contract and is byte-for-byte backward compatible.
+
+The comparator is applied to the `List<E>` before it reaches your `valueTransform`:
+
+```kotlin
+val summaryByAlbum = registryProjection(
+    trackRepo,
+    keyExtractor = { it.albumName },
+    entryOrdering = compareBy { it.title }
+) { album, tracks ->
+    // tracks is already sorted by title here
+    AlbumSummary(album, tracks.first().title, tracks.size)
+}
+```
+
+`entryOrdering` is available on all four core registry factory overloads: `registryProjection` (with and without `valueTransform`) and `registryMultiKeyProjection` (with and without `valueTransform`). It is **not** available on the aggregate-source `projection` / `multiKeyProjection` factories.
 
 ### Lifecycle — closing registry-backed projections
 
@@ -270,6 +314,31 @@ val genreStats by registryFxMultiKeyProjection(trackRepo, { it.genres }) { genre
 The distinct factory name avoids overload-resolution ambiguity with `fxProjection` when the lambda returns a `Collection<PK>`. Duplicate keys are deduplicated; an empty key set places the entity in zero buckets. On a registry-source key-set change, new buckets are populated before stale ones are removed (add-before-remove) so the entity is never transiently absent from all buckets, and the whole re-bucketing lands in one FX pulse.
 
 The same aggregate-source limitation as `lirp-core` applies: an in-place key-set mutation that fires no add/remove on the source collection is not reflected. The registry-source variant reflects in-place key changes through its `UPDATE` path.
+
+### Per-Bucket Entry Ordering (FX)
+
+The FX registry factories accept the same `entryOrdering: Comparator<E>?` parameter. Ordering runs off the FX Application Thread — the sorted `List<E>` is ready before the `valueTransform` / `dataTransform` runs and before the FX pulse fires:
+
+```kotlin
+// Registry FX, single-key: genre buckets sorted by title
+val itemsByAlbum = registryFxProjection(
+    trackRepo,
+    keyExtractor = { it.albumName },
+    entryOrdering = compareBy { it.title }
+)
+
+// Registry FX, multi-key with a value-transform:
+val statsByGenre = registryFxMultiKeyProjection(
+    trackRepo,
+    keyExtractor = { it.genres },
+    entryOrdering = compareBy { it.title }
+) { genre, tracks ->
+    // tracks is already sorted by title here, off the FX thread
+    GenreStats(genre, tracks.size)
+}
+```
+
+All ordering semantics (sorted insert, incremental remove, reposition-on-mutation, stable-after-equals) are the same as the `lirp-core` registry variants. `entryOrdering` is available on all six registry-FX factory overloads (`registryFxProjection`, `registryFxMultiKeyProjection`, and their value-transform / two-phase variants). It is not available on the aggregate-source `fxProjection` / `fxMultiKeyProjection` factories.
 
 ### Lifecycle — closing registry-backed FX projections
 

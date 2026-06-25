@@ -188,7 +188,7 @@ entity.subscribe { event ->
     when (event) {
         is PropertyChanged<*, *, *> ->
             println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
-        else -> { /* ReactiveMutationEvent / AggregateMutationEvent — only event.entity available */ }
+        else -> { /* AggregateMutationEvent (bubble-up / collection change) — inspect event.childEvent */ }
     }
 }
 

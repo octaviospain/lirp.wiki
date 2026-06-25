@@ -252,7 +252,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 `MutationEvent<K, R>` is published by an entity whenever a reactive property changes. The base interface carries only the mutated entity and a discriminating type:
 
 - `entity: R` — the mutated entity
-- `type: MutationEvent.Type` — one of `MUTATE` (301), `PROPERTY_CHANGED` (302), `BATCH_CHANGED` (303)
+- `type: MutationEvent.Type` — one of `PROPERTY_CHANGED` (302) or `BATCH_CHANGED` (303)
 
 The before/after values of a change are no longer reconstructed from a full entity snapshot. Instead they are carried as **immutable scalars captured synchronously at assignment time** by the typed subtypes below. The previous design took a `clone()` of the entity on every mutation to produce an `oldEntity` snapshot; that clone has been **removed from the property-setter hot path**. Two benefits follow: deferred or async subscribers always see the values that were current at mutation time (no drift if the entity mutates again before the event is processed), and the per-mutation entity-clone allocation is eliminated.
 
@@ -266,7 +266,6 @@ The before/after values of a change are no longer reconstructed from a full enti
   - `entity: R`, `changes: List<FieldChange<R, *>>`
   - `versionAtMutation: Long?`, `oldIndexKey: Any?`, `newIndexKey: Any?`
 - **`FieldChange<R, V>`** — immutable per-field carrier inside a batch: `property: KProperty1<R, V>`, `oldValue: V`, `newValue: V`.
-- **`ReactiveMutationEvent<K, R>`** — still exists with `type == MUTATE` (301). It now carries only `entity` (its old/new snapshot pair is gone) and is used by code paths that don't need per-property detail.
 
 #### Consuming events
 
@@ -279,7 +278,7 @@ product.subscribe { event: MutationEvent<Int, Product> ->
             println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
         is BatchChanged<*, *> ->
             event.changes.forEach { println("${it.property.name}: ${it.oldValue} -> ${it.newValue}") }
-        else -> { /* ReactiveMutationEvent / AggregateMutationEvent — only event.entity is available */ }
+        else -> { /* AggregateMutationEvent (bubble-up / collection change) — inspect event.childEvent */ }
     }
 }
 ```
@@ -427,7 +426,7 @@ The handler is scoped to that one subscription and is independent of any reposit
 
 ## Collection Change Events
 
-When an entity holds a `mutableAggregateList` or `mutableAggregateSet` delegate, mutations on that collection emit a specialized event rather than a plain `ReactiveMutationEvent`. The owning entity emits an `AggregateMutationEvent` whose `childEvent` is a `CollectionChangeEvent<E>`, carrying a precise diff of what was added and removed.
+When an entity holds a `mutableAggregateList` or `mutableAggregateSet` delegate, mutations on that collection emit a specialized event rather than a plain property-mutation event. The owning entity emits an `AggregateMutationEvent` whose `childEvent` is a `CollectionChangeEvent<E>`, carrying a precise diff of what was added and removed.
 
 ### CollectionChangeEvent.Type
 
@@ -438,7 +437,7 @@ When an entity holds a `mutableAggregateList` or `mutableAggregateSet` delegate,
 | `REPLACE` | 403 | `set(index, e)` | `[newElement]` | `[oldElement]` |
 | `CLEAR` | 404 | `clear()` | empty | all prior elements |
 
-Event type codes are in the 400 range, separate from `CrudEvent` codes (100–900) and `MutationEvent.Type.MUTATE` (301).
+Event type codes are in the 400 range, separate from `CrudEvent` codes (100–900) and `MutationEvent.Type` codes (`PROPERTY_CHANGED` 302, `BATCH_CHANGED` 303).
 
 ### Diff Payload
 
@@ -475,7 +474,7 @@ LIRP provides a layered API for subscribing to entity events. The first three ex
 | Extension | Receives |
 |-----------|---------|
 | `subscribe {}` | All events: property mutations, collection changes, bubble-up |
-| `subscribeToMutations {}` | `ReactiveMutationEvent` only — direct property mutations, excludes `AggregateMutationEvent` |
+| `subscribeToMutations {}` | `PropertyChanged` / `BatchChanged` only — direct property mutations, excludes `AggregateMutationEvent` |
 | `subscribeToCollectionChanges(refName?) {}` | `CollectionChangeEvent` only — optionally filtered by collection property name |
 | `subscribeToProperty(prop) { old, new -> }` | `PropertyChanged` for a single named property, with `old`/`new` typed from the property reference |
 
@@ -488,7 +487,7 @@ entity.subscribeToMutations { event ->
     when (event) {
         is PropertyChanged<*, *, *> -> println("${event.property.name}: ${event.oldValue} -> ${event.newValue}")
         is BatchChanged<*, *> -> event.changes.forEach { println("${it.property.name}: ${it.oldValue} -> ${it.newValue}") }
-        else -> println("mutated: ${event.entity}")   // ReactiveMutationEvent — only entity available
+        else -> println("mutated: ${event.entity}")   // defensive — only PropertyChanged/BatchChanged are delivered here
     }
 }
 

@@ -134,14 +134,14 @@ var subscription = product.subscribeAsync(event -> {
         bc.getChanges().forEach(c ->
             System.out.println(c.getProperty().getName() + ": " + c.getOldValue() + " -> " + c.getNewValue()));
     } else {
-        // ReactiveMutationEvent / AggregateMutationEvent — only event.getEntity() is available
+        // AggregateMutationEvent (bubble-up / collection change) — inspect event.getChildEvent()
     }
 });
 ```
 
 **Filtering by event type:**
 
-The `MutationEvent.Type` values are `MUTATE`, `PROPERTY_CHANGED`, and `BATCH_CHANGED`. Filter the stream to a single type and read the entity from `getEntity()`:
+The `MutationEvent.Type` values are `PROPERTY_CHANGED` and `BATCH_CHANGED`. Filter the stream to a single type and read the entity from `getEntity()`:
 
 ```java
 var subscription = product.subscribeAsync(
@@ -322,7 +322,7 @@ CollectionChangeEventExtensionsKt.subscribeToCollectionChanges(entity, "tracks",
 
 ### subscribeToMutations
 
-Filters the entity's event stream to direct property mutations, excluding `AggregateMutationEvent` (collection changes and bubble-up events). The delivered events are `MutationEvent` subtypes — `PropertyChanged`, `BatchChanged`, or `ReactiveMutationEvent` — so match on the concrete type to read the captured values:
+Filters the entity's event stream to direct property mutations, excluding `AggregateMutationEvent` (collection changes and bubble-up events). The delivered events are `MutationEvent` subtypes — `PropertyChanged` or `BatchChanged` — so match on the concrete type to read the captured values:
 
 ```java
 CollectionChangeEventExtensionsKt.subscribeToMutations(entity,

@@ -132,7 +132,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | [SQL Persistence](SQL-Persistence) | `SqlRepository`, configuration, CRUD, optimistic locking, dialect support |
 | [SQL Mappings](SQL-Mappings) | Column types, custom converters, `@Embeddable`/`@Embedded`, `@ElementCollection`, `@PersistenceCreator`, `@Indexed`, UUID storage |
 | [SQL Schema & Relationships](SQL-Schema-and-Relationships) | Auto table creation, foreign keys, junction tables, `SqlTableDef` capability interfaces, dialect notes |
-| [Query DSL](Query-DSL) | Type-safe filtering, ordering, pagination with automatic index routing |
+| [Query DSL](Query-DSL) | Type-safe filtering, ordering, pagination with automatic index routing; cross-aggregate `via`; `explainQuery` / `queryWithDiagnostics` (EXPLAIN) diagnostics |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
 

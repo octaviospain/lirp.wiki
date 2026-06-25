@@ -348,6 +348,146 @@ This is the same shape the `HASH_JOIN` strategy uses internally — it just does
 
 ---
 
+## Query Diagnostics (EXPLAIN)
+
+The query planner's decisions — which strategy it chose, which predicate leaves hit an index and how selective they were, how much residual post-filtering remains, and how long planning and execution took — are exposed through two opt-in diagnostic verbs on any `Registry`. They mirror SQL's `EXPLAIN` and `EXPLAIN ANALYZE`:
+
+| Verb | Executes the query? | Returns | Timing |
+|------|---------------------|---------|--------|
+| `explainQuery { }` | No — plan only | `QueryDiagnostic` | `planningTimeNs` only; `executionTimeNs` is always `null` |
+| `queryWithDiagnostics { }` | Yes — eager `toList()` | `DiagnosedQuery<T>` (results + diagnostic) | both `planningTimeNs` and `executionTimeNs` |
+
+The existing `query { }` extension is unchanged — there is no new flag or parameter on it, and callers who do not opt in pay nothing. The diagnostic types live in `lirp-api` (package `net.transgressoft.lirp.persistence.query`), so consumers can depend on the contract without pulling in `lirp-core`.
+
+### The diagnostic snapshot
+
+```kotlin
+data class QueryDiagnostic(
+    val strategy: Strategy,                 // INDEX_ONLY | INDEX_THEN_FILTER | SCAN_ONLY
+    val indexHits: List<IndexHit>,          // one entry per predicate leaf resolved through an index
+    val postFilterPredicateCount: Int,      // leaves NOT pushed to an index — residual in-memory work
+    val viaStrategy: ViaStrategy?,          // non-null only for cross-aggregate `via` queries
+    val planningTimeNs: Long,               // System.nanoTime() planning duration
+    val executionTimeNs: Long?              // non-null only from queryWithDiagnostics
+)
+
+data class IndexHit(
+    val propertyName: String,               // the entity property (e.g. "category")
+    val indexName: String,                  // the storage index name (may differ for custom names)
+    val type: IndexHitType,                 // EXACT | MULTI | RANGE
+    val selectivity: Int?                   // see the selectivity table below
+)
+
+data class DiagnosedQuery<T>(
+    val results: Sequence<T>,               // the materialised results, wrapped as a Sequence
+    val diagnostic: QueryDiagnostic
+)
+```
+
+`IndexHit.selectivity` is interpreted by `type`:
+
+| `IndexHitType` | Produced by | `selectivity` meaning |
+|----------------|-------------|------------------------|
+| `EXACT` | `prop eq value` on an `@Indexed` property | `null` — the candidate count is not computed at plan time |
+| `MULTI` | `prop isIn values` on an `@Indexed` property | number of distinct values probed (one index lookup per value) |
+| `RANGE` | a range comparison resolved through a sorted index | number of candidate entities the index slice returned |
+
+### `explainQuery` — plan without executing
+
+```kotlin
+val diagnostic: QueryDiagnostic = repo.explainQuery {
+    where { Product::category eq "books" }
+}
+
+println(diagnostic.strategy)              // INDEX_ONLY
+println(diagnostic.indexHits)             // [IndexHit(propertyName=category, indexName=category, type=EXACT, selectivity=null)]
+println(diagnostic.postFilterPredicateCount)  // 0
+println(diagnostic.executionTimeNs)       // null — nothing was executed
+```
+
+The result sequence is **never consumed** by `explainQuery`, so no entity iteration occurs and no `READ` events fire. (One nuance: a cross-aggregate `via` plan is not strictly zero-cost — choosing between `PER_PARENT_LOOP` and `HASH_JOIN` samples parent keys and inspects the child registry — but the result sequence is still not materialised.)
+
+### `queryWithDiagnostics` — execute and measure
+
+```kotlin
+val result: DiagnosedQuery<Product> = repo.queryWithDiagnostics {
+    where { Product::category eq "books" }
+    orderBy(Product::price, Direction.ASC)
+}
+
+result.results.forEach { println(it.name) }          // the actual matches
+println("Strategy:  ${result.diagnostic.strategy}")
+println("Planning:  ${result.diagnostic.planningTimeNs} ns")
+println("Execution: ${result.diagnostic.executionTimeNs} ns")
+```
+
+`results` wraps an already-materialised `List<T>`, so iterating it more than once is safe and replays the same elements — uniform with the lazy `Sequence` returned by `query { }`.
+
+### A complete worked example
+
+This walks an indexed repository through a mixed `INDEX_THEN_FILTER` query and prints the full breakdown.
+
+```kotlin
+import net.transgressoft.lirp.persistence.query.*
+
+data class Product(
+    val id: Long,
+    @Indexed val category: String,   // pushed to a secondary index
+    val price: Double,               // not indexed
+    val name: String
+) : IdentifiableEntity<Long>
+
+val repo: Registry<Long, Product> = /* a VolatileRepository, JsonFileRepository, or SqlRepository */
+repo.add(Product(1, "books", 12.0, "Clean Code"))
+repo.add(Product(2, "books", 45.0, "DDIA"))
+repo.add(Product(3, "electronics", 999.0, "Laptop"))
+
+// "books" is indexed (eq) but price is not — the planner uses the index for
+// category, then post-filters price in memory.
+val diagnostic = repo.explainQuery {
+    where {
+        (Product::category eq "books") and (Product::price gt 20.0)
+    }
+}
+
+println("strategy ............ ${diagnostic.strategy}")               // INDEX_THEN_FILTER
+println("post-filter leaves .. ${diagnostic.postFilterPredicateCount}") // 1  (price > 20.0)
+println("planning ............ ${diagnostic.planningTimeNs} ns")
+diagnostic.indexHits.forEach {
+    println("index hit ........... ${it.propertyName} via ${it.indexName} (${it.type}, selectivity=${it.selectivity})")
+    // category via category (EXACT, selectivity=null)
+}
+
+// Same query, but now actually run it and measure execution:
+val analyzed = repo.queryWithDiagnostics {
+    where {
+        (Product::category eq "books") and (Product::price gt 20.0)
+    }
+    orderBy(Product::price, Direction.DESC)
+}
+
+println("results ............. ${analyzed.results.map { it.name }.toList()}")  // [DDIA]
+println("execution ........... ${analyzed.diagnostic.executionTimeNs} ns")
+println("ms .................. ${analyzed.diagnostic.executionTimeNs!! / 1_000_000.0}")
+```
+
+For a cross-aggregate query, `viaStrategy` reports the join strategy the planner picked (see [Planner strategies for `via`](#planner-strategies-for-via)):
+
+```kotlin
+val viaDiag = orders.explainQuery {
+    where { Order::customerId via customers where { Customer::city eq "Berlin" } }
+}
+println(viaDiag.viaStrategy)   // PER_PARENT_LOOP or HASH_JOIN, depending on the cardinality sample
+```
+
+### Out of scope
+
+The diagnostics API reports what the planner decided — it does **not** recommend optimizations, auto-tune indexes, re-order results differently from `query { }`, or surface SQL-pushdown diagnostics. It is a read-only observability surface over the in-memory planner.
+
+> **Migration note (3.1.0):** `ViaStrategy` moved from `lirp-core` to the `lirp-api` package `net.transgressoft.lirp.persistence.query` alongside `Strategy`. If you imported `ViaStrategy` from its old `lirp-core` location, update the import; no behavior changed.
+
+---
+
 ## Event Emission
 
 By default, `query { }` does **not** emit `READ` events. When `activateEvents(READ)` is active, a `StandardCrudEvent.Read` fires on **every** terminal operation:

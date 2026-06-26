@@ -1,8 +1,137 @@
 # Transactional Boundaries
 
 This page explains what LIRP guarantees and does not guarantee for transactional consistency,
+how to group mutations into an explicit atomic boundary with the `transaction { }` block,
 how to use optimistic locking via `@Version`, and how to coordinate mutations across multiple
 aggregates using the saga/compensation pattern built on top of `CrudEvent` subscribers.
+
+---
+
+## The `transaction { }` Block
+
+By default LIRP persists through a debounced, asynchronous write pipeline — mutations are
+collapsed and flushed in the background (see [What LIRP Guarantees](#what-lirp-guarantees)).
+When you need an **explicit atomic boundary** — a group of mutations that commit together or
+not at all, with both the database **and** in-memory entity state rolled back on failure —
+wrap them in a `transaction { }` block.
+
+```kotlin
+suspend fun <K : Comparable<K>, R : ReactiveEntity<K, R>> transaction(
+    repo: PersistentRepositoryBase<K, R>,
+    onError: (TransactionErrorContext<K, R>.() -> Unit)? = null,
+    block: suspend (PersistentRepositoryBase<K, R>) -> Unit
+)
+```
+
+All mutations to entities belonging to `repo` that happen inside `block` are captured and
+committed as a single transaction at block close. On success, the buffered mutation events are
+released (collapsed) to subscribers. On failure, in-memory state is restored to the values
+captured before the block ran, and the buffered events are discarded silently.
+
+```kotlin
+import net.transgressoft.lirp.persistence.transaction
+
+transaction(orderRepo) { repo ->
+    val order = repo.findById(42).get()
+    order.status = "SHIPPED"
+    order.total = BigDecimal("99.00")
+}
+// Committed atomically. One collapsed UPDATE event per changed property is released
+// to subscribers only after the commit succeeds.
+```
+
+`transaction` is a `suspend` function — call it from a coroutine. It works identically across
+`VolatileRepository`, `JsonFileRepository`, and `SqlRepository`; only the commit mechanism differs
+(see [Store Support](#store-support) below).
+
+### Commit Sequence
+
+1. The repository's debounce timer is cancelled.
+2. The flush lock is acquired and held for the entire pre-flush + block + commit window.
+3. Any already-pending ops are drained to the store (pre-flush), so the block starts from a
+   consistent baseline. A failure here aborts before the block runs.
+4. Snapshots are captured and event buffering is installed on every currently loaded entity.
+5. `block` executes; property-change events are buffered instead of published.
+6. **On success** the store commits the buffer atomically, then the collapsed deferred events are
+   released to subscribers.
+7. **On failure** in-memory state is reverted from the snapshots *before* the caller observes the
+   error, and the buffered events are discarded.
+
+### Error Handling: `onError` vs. Typed Exception
+
+- When `onError` is **provided**, it runs after rollback with the failure details and **no
+  exception propagates**.
+- When **omitted**, a `LirpTransactionException` — or a `TransactionConflictException` for
+  `@Version` conflicts — is thrown after in-memory rollback completes.
+
+```kotlin
+transaction(orderRepo, onError = {
+    // 'this' is TransactionErrorContext<Int, Order>
+    if (conflicts.isNotEmpty()) {
+        val info = conflicts.single()
+        log.warn { "conflict: attempted=${info.entity}, canonical=${info.canonical}, dbVersion=${info.version}" }
+    } else {
+        log.error(throwable) { "transaction rolled back" }
+    }
+}) { repo ->
+    repo.findById(42).get().status = "SHIPPED"
+}
+```
+
+`TransactionErrorContext<K, R>` carries:
+
+| Member | Meaning |
+|--------|---------|
+| `throwable: Throwable` | The failure that triggered the rollback. |
+| `conflicts: List<ConflictInfo<K, R>>` | The `@Version` conflicts; empty for any non-conflict failure. |
+
+`ConflictInfo<K, R>` carries:
+
+| Member | Meaning |
+|--------|---------|
+| `entity: R` | The value attempted **inside** the block (pre-rollback), not the restored pre-block value. |
+| `canonical: R?` | The database's canonical state; `null` if the row was concurrently deleted. |
+| `version: Long?` | The canonical version, or a sentinel (`-1`/`null`) when the row was concurrently deleted. |
+
+### `@Version` Conflicts Inside a Transaction
+
+Unlike the debounce flush (which auto-reloads and emits `StandardCrudEvent.Conflict`), a versioned
+UPDATE/DELETE that affects zero rows inside a `transaction { }` rolls the whole block back: the
+in-memory entity is restored to its pre-block value and a `TransactionConflictException` carrying
+`ConflictInfo` is thrown (or delivered to `onError`). `ConflictInfo.entity` holds what you tried
+to write; `ConflictInfo.canonical` holds what is actually on disk — so you can retry against the
+fresh state.
+
+### Nesting
+
+- A nested `transaction` on the **same** repository flattens into the outer transaction — the
+  outer block owns commit and rollback; the inner block runs directly in the existing buffer.
+- A nested `transaction` on a **different** repository throws `LirpTransactionException`
+  immediately. Only single-participant transactions are supported (plus the same-DataSource
+  cascade described below).
+
+### Cross-Aggregate Cascade (Same DataSource)
+
+When entities in the transaction cascade to child `SqlRepository` instances that share the
+**same `DataSource`**, the child operations join the parent's single JDBC transaction
+automatically — giving you true cross-aggregate atomicity (parent rollback leaves no orphan child
+rows). A cascade to a different store type (`JsonFileRepository`, `VolatileRepository`) or to a
+`SqlRepository` backed by a *different* `DataSource` cannot be made atomic and fails fast with a
+`LirpTransactionException` **before any commit is attempted**.
+
+### Store Support
+
+| Store | Commit mechanism |
+|-------|------------------|
+| `VolatileRepository` | In-memory commit (no persistence); full event-collapse and in-memory rollback semantics still apply. |
+| `JsonFileRepository` | Durable atomic commit: serialize to a sibling `.tmp` file, then `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)`. A crash or I/O error leaves the original file intact. |
+| `SqlRepository` | A single Exposed `transaction(db) { }` over the captured buffer — one JDBC connection commit. |
+
+### Block Contract
+
+Keep the block short-lived. The flush lock is held for its entire duration, stalling the debounce
+flush pipeline for that repository. Long-running or blocking operations inside the block risk
+pipeline starvation.
 
 ---
 
@@ -50,15 +179,20 @@ exactly as if the mutations had been a single transaction.
 
 ## What LIRP Does Not Guarantee
 
-### No Multi-Aggregate Transactions
+### No Arbitrary Multi-Aggregate Transactions
 
-Each `SqlRepository` transacts only over its own table. There is no `beginTransaction()` on a
-`LirpContext` that spans two repositories. If your business rule requires "Order saved AND
-Customer.orderCount bumped in one atomic step", LIRP does not provide that atomic step.
+The [`transaction { }` block](#the-transaction--block) gives you an atomic boundary over a
+**single repository**, and it will atomically cascade into child `SqlRepository` instances that
+share the **same `DataSource`**. What it does **not** provide is a general transaction that spans
+two unrelated repositories, repositories backed by **different** `DataSource`s, or a mix of store
+types (SQL + JSON). There is no `beginTransaction()` on a `LirpContext` that enrolls arbitrary
+repositories. Attempting to cascade across a heterogeneous or different-DataSource boundary fails
+fast rather than committing partially.
 
-Instead, use the saga pattern: subscribe to one repository's `CrudEvent` stream and drive a
-mutation on the other. If the second mutation fails (most commonly a `Conflict`), perform
-compensation on the first. See [Cross-Aggregate Coordination (Sagas)](#cross-aggregate-coordination-sagas) below.
+For those cross-boundary cases — "Order saved in store A AND Customer.orderCount bumped in store
+B" — use the saga pattern: subscribe to one repository's `CrudEvent` stream and drive a mutation
+on the other. If the second mutation fails (most commonly a `Conflict`), perform compensation on
+the first. See [Cross-Aggregate Coordination (Sagas)](#cross-aggregate-coordination-sagas) below.
 
 ### No Distributed Saga Orchestration
 

@@ -126,6 +126,38 @@ repo.query {
 
 ---
 
+## Soft-Deleted Entities
+
+By default, queries exclude soft-deleted entities (those implementing `SoftDeletable` with a
+non-null `deletedAt`). Two mutually-exclusive verbs override this:
+
+```kotlin
+// Default — soft-deleted entities excluded
+repo.query { where { Track::genre eq "rock" } }.toList()
+
+// Include soft-deleted alongside active
+repo.query {
+    where { Track::genre eq "rock" }
+    includeDeleted()
+}.toList()
+
+// Only soft-deleted entities
+repo.query { onlyDeleted() }.toList()
+```
+
+| Verb | Result set |
+|------|------------|
+| *(neither)* | Active entities only (default). |
+| `includeDeleted()` | Active **and** soft-deleted entities. |
+| `onlyDeleted()` | Soft-deleted entities only. |
+
+Calling both `includeDeleted()` and `onlyDeleted()` on the same query throws
+`IllegalStateException`. The planner honors these flags across both index and scan strategies. See
+[Soft Delete](Soft-Delete) for the full feature, including `softDelete()` / `restore()`, cascade
+behavior, events, and persistence.
+
+---
+
 ## Query Planner Strategies
 
 The `QueryPlanner` selects one of three strategies based on the predicate structure and index metadata:

@@ -12,6 +12,7 @@
   * [JSON Persistence](JSON-Persistence)
   * [Transactional Boundaries](Transactional-Boundaries)
 * [Query DSL](Query-DSL)
+* [Soft Delete](Soft-Delete)
 * [Projection Maps](Projection-Maps)
 * [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)

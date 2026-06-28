@@ -134,6 +134,20 @@ throws `IllegalStateException`. The query planner routes these flags through its
 strategies consistently, so the opt-in is honored regardless of whether a query resolves through
 an index or a full scan.
 
+### Cross-aggregate `via` queries
+
+Visibility flags extend to cross-aggregate [`via`](Query-DSL#cross-aggregate-queries-via) queries. A single visibility mode defines **one visible set** applied to **both** parent enumeration and child resolution (strict mirror): under `onlyDeleted()`, a soft-deleted parent referencing only *active* children does not match, because those active children are invisible in that view.
+
+```kotlin
+// Soft-deleted playlists that reference a soft-deleted track priced over 100.
+val deletedHits = playlists.query {
+    onlyDeleted()
+    where { Playlist::trackIds via tracks anyMatch { Track::price gt 100.0 } }
+}.toList()
+```
+
+This applies to all four via operators (`anyMatch` / `allMatch` / `noneMatch` / `where`) and to multi-`via` compounds combined with `and` / `or` / `!`; the default (no-flag) path remains active-only. See [Soft-delete visibility with `via`](Query-DSL#soft-delete-visibility-with-via) for the full semantics, including the `onlyDeleted` vacuous-truth rules.
+
 ---
 
 ## Cascade Behavior

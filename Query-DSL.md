@@ -152,7 +152,8 @@ repo.query { onlyDeleted() }.toList()
 | `onlyDeleted()` | Soft-deleted entities only. |
 
 Calling both `includeDeleted()` and `onlyDeleted()` on the same query throws
-`IllegalStateException`. The planner honors these flags across both index and scan strategies. See
+`IllegalStateException`. The planner honors these flags across both index and scan strategies, and
+across [cross-aggregate `via` queries](#soft-delete-visibility-with-via). See
 [Soft Delete](Soft-Delete) for the full feature, including `softDelete()` / `restore()`, cascade
 behavior, events, and persistence.
 
@@ -277,6 +278,30 @@ orders.query {
 ```
 
 Internally, the planner normalises predicates by lifting `Via*` nodes out of `Or` arms with a union (deduplicated) and across `And` arms by intersecting result sets, which preserves correctness while letting hybrid `And(NonVia, Via*)` predicates pick up the planner's regular `INDEX_ONLY` / `INDEX_THEN_FILTER` routing for the non-`Via` arm.
+
+### Soft-delete visibility with `via`
+
+The [`includeDeleted()` / `onlyDeleted()`](#soft-deleted-entities) visibility verbs apply to `via` queries, not just direct predicates. A single visibility mode defines **one visible set** that is applied to **both** sides of the pivot — parent enumeration *and* child resolution — so the two sides always agree (strict mirror). This holds for all four operators (`anyMatch` / `allMatch` / `noneMatch` / `where`) and for multi-`via` compounds combined with `and` / `or` / `!`.
+
+```kotlin
+// onlyDeleted: only soft-deleted playlists that reference a soft-deleted track over 100.
+// A soft-deleted playlist referencing only *active* tracks does NOT match — active children
+// are invisible in this view.
+val deletedHits = playlists.query {
+    onlyDeleted()
+    where { Playlist::trackIds via tracks anyMatch { Track::price gt 100.0 } }
+}.toList()
+
+// includeDeleted: parents drawn from {active ∪ soft-deleted}, children resolved the same way.
+val allHits = playlists.query {
+    includeDeleted()
+    where { Playlist::trackIds via tracks anyMatch { Track::price gt 100.0 } }
+}.toList()
+```
+
+Under `onlyDeleted()`, the vacuous-truth rules still mirror the Kotlin stdlib: `allMatch` / `noneMatch` over a parent whose flag-scoped (soft-deleted) child set is empty match vacuously (`true`). Negation (`!`) of a `via` arm under a flag complements against the flag-scoped parent set, so child resolution stays flag-scoped on the negated side too.
+
+The default (no-flag) `via` path is unchanged — it resolves children active-only through `findById`, the fast path described below. Both planner strategies source children from the same flag-scoped sequence, so `HASH_JOIN` and `PER_PARENT_LOOP` return identical result sets under every visibility mode.
 
 ### Planner strategies for `via`
 

@@ -154,12 +154,12 @@ var subscription = product.subscribeAsync(
 
 ## Aggregate References in Java
 
-If your entity uses `@Aggregate`, access the reference via the generated getter and call `resolve()`:
+If your entity uses `@ToOneAggregate`, access the reference via the generated getter and call `resolve()`:
 
 ```kotlin
 // OrderItem.kt — entity with a reference to a Product
 data class OrderItem(override val id: Long, val productId: Int) : ReactiveEntityBase<Long, OrderItem>() {
-    @Aggregate(onDelete = CascadeAction.DETACH)
+    @ToOneAggregate(onDelete = CascadeAction.DETACH)
     val product by aggregate<Int, Product> { productId }
 
     override val uniqueId = "orderitem-$id"
@@ -348,7 +348,7 @@ Both methods return a `LirpEventSubscription` handle with a `cancel()` method to
 | Mutation event data | `(event as PropertyChanged).newValue` | `((PropertyChanged) event).getNewValue()` |
 | findById / findFirst | Returns `Optional<T>` | Same — works naturally |
 | searchStream | Returns `Sequence<T>` | Returns `Stream<T>` |
-| `@Aggregate` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
+| `@ToOneAggregate` ref | `item.product.resolve()` | `item.getProductRef().resolve()` |
 | Close | `use { }` block | try-with-resources |
 
 - Use `subscribeAsync(Consumer<E>)` for async subscriptions from Java — delivers events on a coroutine, no suspend functions needed

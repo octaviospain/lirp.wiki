@@ -10,7 +10,7 @@ How Kotlin types become columns — supported column types, exclusion/deferral, 
 
 ## Schema & relationships
 
-Auto table creation, `@Aggregate` foreign keys and junction tables, the `SqlTableDef` capability interfaces, and relationship-level dialect notes live in **[SQL Schema and Relationships](SQL-Schema-and-Relationships)**.
+Auto table creation, `@ToOneAggregate` foreign keys and `@ToManyAggregates` junction tables, the `SqlTableDef` capability interfaces, and relationship-level dialect notes live in **[SQL Schema and Relationships](SQL-Schema-and-Relationships)**.
 
 > On this page:
 > - [Dependencies](#dependencies)

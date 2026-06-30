@@ -17,7 +17,7 @@ fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateList(
 Returns an `FxAggregateList` that implements `ObservableList<E>` and `AggregateCollectionRef<K, E>`. Use it as a property delegate:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.DETACH)
+@ToManyAggregates(onDelete = CascadeAction.DETACH)
 val tracks by fxAggregateList<Int, Track>(initialTrackIds)
 ```
 
@@ -34,7 +34,7 @@ fun <K : Comparable<K>, E : IdentifiableEntity<K>> fxAggregateSet(
 Returns an `FxAggregateSet` that implements `ObservableSet<E>` and `AggregateCollectionRef<K, E>`. Per the JavaFX `SetChangeListener` contract, batch operations fire one `Change` per element.
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.DETACH)
+@ToManyAggregates(onDelete = CascadeAction.DETACH)
 val playlists by fxAggregateSet<Int, Playlist>(initialPlaylistIds)
 ```
 
@@ -57,7 +57,7 @@ When an entity using fx delegates is added to a repository, `RegistryBase.bindEn
 For collections with 10k+ entities, the default local element cache doubles memory consumption: the inner collection holds entity IDs, while the fx proxy holds a parallel list of entity references. Pass `lazySnapshot = true` to eliminate the cache entirely:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.DETACH)
+@ToManyAggregates(onDelete = CascadeAction.DETACH)
 val items by fxAggregateList<Int, AudioItem>(lazySnapshot = true)
 ```
 
@@ -110,6 +110,8 @@ The `dispatchToFxThread` parameter controls where JavaFX listener notifications 
 
 Both JavaFX listener notifications (when `dispatchToFxThread = false`) and lirp's `CollectionChangeEvent` are dispatched on the same `flowScope`, maintaining a consistent asynchronous model.
 
+![JavaFX notification dispatch](./images/fx-thread-dispatch.svg)
+
 ## Dependency Setup
 
 JavaFX is declared as `compileOnly` in the `lirp-fx` module -- you provide your own JavaFX version at runtime:
@@ -141,7 +143,7 @@ This means fx proxies participate fully in lirp's aggregate lifecycle: cascade a
 
 ## Scalar Property Delegates
 
-`lirp-fx` provides scalar property delegates that bridge individual lirp reactive properties with JavaFX property types. These delegates wrap standard JavaFX `Simple*Property` classes and do not represent aggregate references, so they do not require `@Aggregate` (see [Annotations Guide](#annotations-guide) below).
+`lirp-fx` provides scalar property delegates that bridge individual lirp reactive properties with JavaFX property types. These delegates wrap standard JavaFX `Simple*Property` classes and do not represent aggregate references, so they require neither `@ToOneAggregate` nor `@ToManyAggregates` (see [Annotations Guide](#annotations-guide) below).
 
 ### Available Factory Functions
 
@@ -236,20 +238,20 @@ Method names mirror the top-level Kotlin factory functions, using the `fx` prefi
 
 The `lirp-fx` delegates have different annotation requirements depending on whether they represent **aggregate references** (entity-to-entity relationships) or **reactive property wrappers** (scalar values).
 
-### `@Aggregate` — required for aggregate reference delegates only
+### `@ToOneAggregate` / `@ToManyAggregates` — required for aggregate reference delegates only
 
-`@Aggregate` is required on any property that models a relationship between entities via ID references. This applies to both collection and scalar aggregate delegates:
+Aggregate reference delegates must carry an aggregate annotation so KSP can generate the reference accessor. The annotation depends on the delegate's cardinality: scalar (to-one) references take `@ToOneAggregate`, collection (to-many) references take `@ToManyAggregates`.
 
-| Delegate | Type | `@Aggregate` required? |
-|----------|------|----------------------|
-| `aggregate()` | scalar entity reference | **Yes** |
-| `aggregateList()` / `aggregateSet()` | read-only collection reference | **Yes** |
-| `mutableAggregateList()` / `mutableAggregateSet()` | mutable collection reference | **Yes** |
-| `fxAggregateList()` / `fxAggregateSet()` | JavaFX collection reference | **Yes** |
-| `fxString()`, `fxInteger()`, `fxDouble()`, etc. | scalar property wrapper | No |
-| `reactiveProperty()` | scalar property wrapper | No |
+| Delegate | Type | Annotation |
+|----------|------|------------|
+| `aggregate()` / `optionalAggregate()` | scalar entity reference | `@ToOneAggregate` |
+| `aggregateList()` / `aggregateSet()` | read-only collection reference | `@ToManyAggregates` |
+| `mutableAggregateList()` / `mutableAggregateSet()` | mutable collection reference | `@ToManyAggregates` |
+| `fxAggregateList()` / `fxAggregateSet()` | JavaFX collection reference | `@ToManyAggregates` |
+| `fxString()`, `fxInteger()`, `fxDouble()`, etc. | scalar property wrapper | None |
+| `reactiveProperty()` | scalar property wrapper | None |
 
-Without `@Aggregate`, the KSP processor does not generate the `_LirpRefAccessor` class, and `RegistryBase` will throw `IllegalStateException` at runtime when attempting to bind the entity's references.
+Applying `@ToManyAggregates` to a single (non-collection) reference is a compile error directing you to `@ToOneAggregate`, and vice versa. Without the matching annotation, the KSP processor does not generate the reference accessor, and `RegistryBase` throws `IllegalStateException` at runtime when binding the entity's references.
 
 ### `@PersistenceMapping` and `@PersistenceProperty` — SQL persistence only
 

@@ -322,6 +322,8 @@ emitted, with `actualVersion = -1L` as a sentinel. The in-memory entity is remov
 LIRP does not orchestrate multi-aggregate transactions for you, but the `CrudEvent` stream on
 every repository makes it straightforward to compose sagas with compensation.
 
+![Cross-aggregate saga with compensation](./images/saga-compensation.svg)
+
 ### Pattern: Subscribe and Compensate
 
 The following example coordinates two aggregates: `Order` and `Customer`. Creating an Order

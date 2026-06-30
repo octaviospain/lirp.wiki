@@ -99,7 +99,7 @@ reloaded.close()
 | `mapSerializer` | — | kotlinx.serialization serializer for `Map<K, T>` |
 | `repositorySerializersModule` | empty module | Optional `SerializersModule` for polymorphic types |
 | `serializationDelay` | 300ms | Debounce window between last mutation and file write |
-| `fkPolicy` | `LOG_AND_RECONCILE` | How dangling `@Aggregate` refs are handled at load time. See [JsonFkPolicy](#jsonfkpolicy) below. |
+| `fkPolicy` | `LOG_AND_RECONCILE` | How dangling `@ToOneAggregate` / `@ToManyAggregates` refs are handled at load time. See [JsonFkPolicy](#jsonfkpolicy) below. |
 
 ---
 

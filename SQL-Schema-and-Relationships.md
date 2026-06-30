@@ -1,6 +1,6 @@
 # SQL Schema and Relationships
 
-This page covers the schema-level behaviour of `lirp-sql`: how `SqlRepository` creates tables on startup, how `@Aggregate` references materialise as foreign keys and junction tables, the opt-in `SqlTableDef` capability interfaces that gate optimistic locking and FK/junction support, and the relationship-level dialect caveats. For column-level type mapping see [SQL Mappings](SQL-Mappings); for repository construction, CRUD, and lifecycle see [SQL Persistence](SQL-Persistence).
+This page covers the schema-level behaviour of `lirp-sql`: how `SqlRepository` creates tables on startup, how `@ToOneAggregate` and `@ToManyAggregates` references materialise as foreign keys and junction tables, the opt-in `SqlTableDef` capability interfaces that gate optimistic locking and FK/junction support, and the relationship-level dialect caveats. For column-level type mapping see [SQL Mappings](SQL-Mappings); for repository construction, CRUD, and lifecycle see [SQL Persistence](SQL-Persistence).
 
 > On this page:
 > - [Auto Table Creation](#auto-table-creation)
@@ -14,13 +14,13 @@ This page covers the schema-level behaviour of `lirp-sql`: how `SqlRepository` c
 
 ## Auto Table Creation
 
-On initialization, `SqlRepository` calls `SchemaUtils.create(table)` — the table is created if it does not exist. This is idempotent (no-op if the table already exists). When the entity declares `@Aggregate` collection references, junction tables are created in the same step (FK constraints are deferred — see [Foreign Keys & Junction Tables](#foreign-keys--junction-tables) below).
+On initialization, `SqlRepository` calls `SchemaUtils.create(table)` — the table is created if it does not exist. This is idempotent (no-op if the table already exists). When the entity declares `@ToManyAggregates` collection references, junction tables are created in the same step (FK constraints are deferred — see [Foreign Keys & Junction Tables](#foreign-keys--junction-tables) below).
 
 ---
 
 ## Foreign Keys & Junction Tables
 
-`@Aggregate` references are persisted at the SQL layer as proper foreign-key constraints, not as encoded TEXT columns. The `onDelete` cascade declared on `@Aggregate` is the source of truth — KSP emits the corresponding SQL clause and `SqlRepository` enforces it through the database engine.
+`@ToOneAggregate` and `@ToManyAggregates` references are persisted at the SQL layer as proper foreign-key constraints, not as encoded TEXT columns. The `onDelete` cascade declared on the annotation is the source of truth — KSP emits the corresponding SQL clause and `SqlRepository` enforces it through the database engine.
 
 Two shapes of reference are supported:
 
@@ -51,7 +51,7 @@ data class Playlist(
     var name: String,
     var trackIds: List<Int> = emptyList(),
 ) : ReactiveEntityBase<Int, Playlist>() {
-    @Aggregate(onDelete = CascadeAction.CASCADE)
+    @ToManyAggregates(onDelete = CascadeAction.CASCADE)
     @Transient
     val tracks by aggregateList<Int, Track> { trackIds }
     // …
@@ -66,7 +66,7 @@ KSP generates a `Playlist_Tracks_LirpJunctionTableDef` descriptor that materiali
 | `item_id` | (PK type of `Track`) | Composite PK component; FK → `tracks(id)` with the descriptor's `itemFkOnDelete` clause (`CASCADE` in this example) |
 | `position` | `Int` | Present **only for `aggregateList` / `mutableAggregateList`**. Drives the load-time ordering. Omitted entirely for set-shaped collections. |
 
-The parent-side FK is always `CASCADE` — junction rows are housekeeping. The item-side FK takes the `@Aggregate.onDelete` value.
+The parent-side FK is always `CASCADE` — junction rows are housekeeping. The item-side FK takes the `@ToManyAggregates.onDelete` value.
 
 ### Bulk Loading
 
@@ -77,7 +77,7 @@ The parent-side FK is always `CASCADE` — junction rows are housekeeping. The i
 
 The N+1 path is not exposed; LEFT JOIN against the parent table is also not used (measured as worse than the two-query approach). Junction rows whose `parent_id` is not in the entity result set are skipped silently — once `installJunctionForeignKeys()` has run, the FK's `ON DELETE CASCADE` keeps that case from arising in practice.
 
-For entities without any `@Aggregate` collection refs, `loadFromStore()` issues a single entity SELECT and is unchanged in behaviour.
+For entities without any `@ToManyAggregates` collection refs, `loadFromStore()` issues a single entity SELECT and is unchanged in behaviour.
 
 ### Junction-Row Synchronisation on Write
 
@@ -128,8 +128,8 @@ interfaces that `SqlRepository` discovers at runtime via `as?` casts:
 on the entity's annotations:
 
 - `@Version` on a property → `VersionedTableDef<E>` is added to the supertype list.
-- `@Aggregate` scalar references with a non-`NONE` cascade → `ForeignKeyAware` is added.
-- `@Aggregate` collection references (`aggregateList` / `aggregateSet`) → `JunctionAware<E>` is added.
+- `@ToOneAggregate` scalar references with a non-`NONE` cascade → `ForeignKeyAware` is added.
+- `@ToManyAggregates` collection references (`aggregateList` / `aggregateSet`) → `JunctionAware<E>` is added.
 
 Codegen consumers are unaffected — the generated code already provides all required implementations.
 

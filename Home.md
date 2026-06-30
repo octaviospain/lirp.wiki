@@ -32,7 +32,7 @@ dependencies {
 
 **Requirements:** JVM 17+, Kotlin 2.4.0
 
-The KSP plugin enables `@LirpRepository` and `@Aggregate` for zero-config repository registration and aggregate reference wiring.
+The KSP plugin enables `@LirpRepository`, `@ToOneAggregate`, and `@ToManyAggregates` for zero-config repository registration and aggregate reference wiring.
 
 ---
 
@@ -127,7 +127,7 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | Page | Contents |
 |------|----------|
 | [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
-| [DDD & Aggregates](DDD-and-Aggregates) | `@Aggregate`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
+| [DDD & Aggregates](DDD-and-Aggregates) | `@ToOneAggregate`, `@ToManyAggregates`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
 | [SQL Persistence](SQL-Persistence) | `SqlRepository`, configuration, CRUD, optimistic locking, dialect support |
 | [SQL Mappings](SQL-Mappings) | Column types, custom converters, `@Embeddable`/`@Embedded`, `@ElementCollection`, `@PersistenceCreator`, `@Indexed`, UUID storage |
@@ -136,5 +136,6 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 | [Soft Delete](Soft-Delete) | First-class `softDelete()`/`restore()`, default-exclude reads with `includeDeleted()`/`onlyDeleted()`, cascade modes, `SOFT_DELETE`/`RESTORE` events, KSP `deleted_at` column |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
+| [Glossary](Glossary) | Canonical one-line definitions for every core LIRP term, each linked to its detailed page |
 
-**Next:** [Core Concepts](Core-Concepts)
+**Next:** [Core Concepts](Core-Concepts) · **Reference:** [Glossary](Glossary)

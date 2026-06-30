@@ -84,7 +84,7 @@ internal data class MutableAudioItem(
 }
 ```
 
-An entity that is explicitly annotated for persistence (`@PersistenceMapping`, `@Indexed`, `@Aggregate`, `@ReactiveEntityRef`) but resolves to `private` or `protected` visibility fails the build with a targeted diagnostic — generated companions cannot reference a private/protected type. Promote it to `internal` or `public`. Generated accessors also never reference `private` backing fields or `private` reactive-property delegates; those are skipped. See [Consuming LIRP → Troubleshooting](Consuming-LIRP#troubleshooting) for the exact messages.
+An entity that is explicitly annotated for persistence (`@PersistenceMapping`, `@Indexed`, `@ToOneAggregate`, `@ToManyAggregates`) but resolves to `private` or `protected` visibility fails the build with a targeted diagnostic — generated companions cannot reference a private/protected type. Promote it to `internal` or `public`. Generated accessors also never reference `private` backing fields or `private` reactive-property delegates; those are skipped. See [Consuming LIRP → Troubleshooting](Consuming-LIRP#troubleshooting) for the exact messages.
 
 ### Event Suppression (`withEventsDisabled`)
 
@@ -585,7 +585,7 @@ LIRP is a multi-module build with a strict API/implementation boundary. Dependen
 
 ## Aggregate Reference Resolution
 
-When an entity declares an `@Aggregate` field, `AggregateRefDelegate` resolves the reference live by querying the appropriate registry from `LirpContext` — there is no cache, so removing the referenced entity makes the next `resolve()` return `Optional.empty()`.
+When an entity declares an `@ToOneAggregate` field, `AggregateRefDelegate` resolves the reference live by querying the appropriate registry from `LirpContext` — there is no cache, so removing the referenced entity makes the next `resolve()` return `Optional.empty()`.
 
 ![Aggregate Reference Resolution](./images/aggregate-resolution.svg)
 

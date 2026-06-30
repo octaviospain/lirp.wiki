@@ -1,6 +1,6 @@
 # Projection Maps
 
-A projection map is a DDD-style derived read-only view — not an aggregate. It groups entities from a source collection into a `Map<PK, List<E>>` keyed by a secondary property. Unlike aggregate delegates, a projection map holds no IDs and does not require `@Aggregate` — it is purely a derived view of another collection's content.
+A projection map is a DDD-style derived read-only view — not an aggregate. It groups entities from a source collection into a `Map<PK, List<E>>` keyed by a secondary property. Unlike aggregate delegates, a projection map holds no IDs and requires neither `@ToOneAggregate` nor `@ToManyAggregates` — it is purely a derived view of another collection's content.
 
 LIRP provides projection maps over two kinds of source — an **aggregate collection** owned by an entity, or a **registry** (repository) — in both the non-FX (`lirp-core`) and JavaFX (`lirp-fx`) flavours:
 
@@ -12,6 +12,8 @@ LIRP provides projection maps over two kinds of source — an **aggregate collec
 | `RegistryFxProjection` | lirp-fx | `ObservableMap<PK, List<E>>` | `Registry<K, E>` | `CrudEvent` subscription on the registry |
 
 > The lirp-fx projection classes live in the `net.transgressoft.lirp.persistence.fx.projection` package.
+
+![Projection map architecture](./images/projection-architecture.svg)
 
 Two optional capabilities layer onto **every** projection — `lirp-core` and JavaFX (`lirp-fx`) alike, on both aggregate- and registry-source maps:
 
@@ -47,7 +49,7 @@ fun <K : Comparable<K>, PK : Comparable<PK>, E : IdentifiableEntity<K>> projecti
 class AudioLibrary(override val id: Int) : ReactiveEntityBase<Int, AudioLibrary>() {
     override val uniqueId = "audio-library-$id"
 
-    @Aggregate(onDelete = CascadeAction.DETACH)
+    @ToManyAggregates(onDelete = CascadeAction.DETACH)
     val audioItems by mutableAggregateList<Int, AudioItem>()
 
     val byAlbum by projection(::audioItems, AudioItem::albumName)
@@ -186,7 +188,7 @@ fun <K : Comparable<K>, PK : Comparable<PK>, E : IdentifiableEntity<K>> fxProjec
 `FxProjection` directly implements `ObservableMap<PK, List<E>>`, so listener registration and map reads work on the instance itself:
 
 ```kotlin
-@Aggregate(onDelete = CascadeAction.DETACH)
+@ToManyAggregates(onDelete = CascadeAction.DETACH)
 val audioItems by fxAggregateList<Int, AudioItem>(dispatchToFxThread = false)
 
 val byAlbum by fxProjection(::audioItems, AudioItem::albumName)

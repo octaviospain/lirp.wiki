@@ -1,6 +1,7 @@
 **LIRP Wiki**
 
 * [Home / Getting Started](Home)
+* [Architecture Overview](Architecture-Overview)
 * [Consuming LIRP](Consuming-LIRP)
 * [Core Concepts](Core-Concepts)
 * [DDD & Aggregates](DDD-and-Aggregates)
@@ -17,3 +18,4 @@
 * [JavaFX Integration](JavaFX-Integration)
 * [Java Interop](Java-Interop)
 * [Performance Benchmarks](Performance-Benchmarks)
+* [Glossary](Glossary)

@@ -250,7 +250,7 @@ dependencies {
 
 ### `internal` entity: `'Xxx' is internal and should not be exposed` / `cannot access`
 
-**Symptom:** A `@PersistenceMapping` (or `@Indexed` / `@Aggregate` / `@ReactiveEntityRef`) entity declared `internal` — typically a concrete reactive implementation kept behind a public interface — produced generated companions that failed to compile with `'Xxx' is internal and should not be exposed by public member` or `cannot access 'Xxx'`.
+**Symptom:** A `@PersistenceMapping` (or `@Indexed` / `@ToOneAggregate` / `@ToManyAggregates`) entity declared `internal` — typically a concrete reactive implementation kept behind a public interface — produced generated companions that failed to compile with `'Xxx' is internal and should not be exposed by public member` or `cannot access 'Xxx'`.
 
 **Cause:** Older LIRP emitted every generated companion (`_LirpTableDef`, `_LirpReactivePropertyAccessor`, `_LirpRawInitializer`, `_LirpIndexAccessor`, ref/via accessors) as `public`, regardless of the entity's visibility.
 
@@ -258,7 +258,7 @@ dependencies {
 
 ### `private`/`protected` entity: build fails with a visibility diagnostic
 
-**Symptom:** A `@PersistenceMapping` / `@Indexed` / `@Aggregate` / `@ReactiveEntityRef` entity that is `private` or `protected` (e.g. nested inside a `private` outer class) fails the build with a targeted message stating the entity must be `public` or `internal` to generate persistence companions.
+**Symptom:** A `@PersistenceMapping` / `@Indexed` / `@ToOneAggregate` / `@ToManyAggregates` entity that is `private` or `protected` (e.g. nested inside a `private` outer class) fails the build with a targeted message stating the entity must be `public` or `internal` to generate persistence companions.
 
 **This is intentional, not a regression.** Generated companions live in a sibling file in the entity's package and cannot reference a `private`/`protected` type, so the build is failed cleanly at compile time rather than emitting uncompilable code. Promote the entity to `internal` (or `public`) to generate companions.
 

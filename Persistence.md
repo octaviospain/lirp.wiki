@@ -348,7 +348,7 @@ Both share `PersistentRepositoryBase`'s debounce pipeline, but they implement `w
 
 ### Cross-Persistence Cascade & FK Semantics
 
-DDD cascade modes declared on `@Aggregate` references (see [DDD & Aggregates](DDD-and-Aggregates)) map onto each backend's native integrity mechanism. The intent is the same across backends; the enforcement point differs.
+DDD cascade modes declared on `@ToOneAggregate` and `@ToManyAggregates` references (see [DDD & Aggregates](DDD-and-Aggregates)) map onto each backend's native integrity mechanism. The intent is the same across backends; the enforcement point differs.
 
 | Cascade mode | SQL realization ([SQL Schema & Relationships](SQL-Schema-and-Relationships)) | JSON realization ([JSON Persistence](JSON-Persistence)) |
 |--------------|--------------------------------|------------------------|

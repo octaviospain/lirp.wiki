@@ -163,6 +163,8 @@ behavior, events, and persistence.
 
 The `QueryPlanner` selects one of three strategies based on the predicate structure and index metadata:
 
+![Query planner strategy selection](./images/query-planner-strategy.svg)
+
 | Strategy | When selected | Behaviour |
 |----------|---------------|-----------|
 | `INDEX_ONLY` | Every leaf is an indexed `eq` | Retrieve directly from secondary indexes; zero re-filtering |
@@ -316,7 +318,7 @@ The crossover point is roughly `matchingChildCount < parentSize × avgRefsPerPar
 
 ### Live-read invariant and DETACH
 
-Every `Via*` predicate re-reads the parent's foreign-key property on every `matches()` invocation — there is no snapshot taken at construction. This is the contract that makes `@Aggregate(onDelete = DETACH)` work transparently across cross-aggregate queries:
+Every `Via*` predicate re-reads the parent's foreign-key property on every `matches()` invocation — there is no snapshot taken at construction. This is the contract that makes `@ToOneAggregate(onDelete = DETACH)` work transparently across cross-aggregate queries:
 
 ```kotlin
 val before = playlists.query {
@@ -587,6 +589,6 @@ A future phase may add KSP-generated static accessor classes (e.g., `Product_`) 
 ## Related Pages
 
 - [Core Concepts](Core-Concepts) — reactive entities and events
-- [DDD & Aggregates](DDD-and-Aggregates) — `@Aggregate`, cascade modes, and the foreign-key shapes that `via` pivots on
+- [DDD & Aggregates](DDD-and-Aggregates) — `@ToOneAggregate`, `@ToManyAggregates`, cascade modes, and the foreign-key shapes that `via` pivots on
 - [SQL Persistence](SQL-Persistence) — `SqlRepository` configuration and behaviour
 - [Performance Benchmarks](Performance-Benchmarks) — query throughput numbers

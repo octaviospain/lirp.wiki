@@ -47,7 +47,7 @@ A single eligibility decision determines whether each property becomes a column,
 
 - annotated `@PersistenceIgnore`;
 - annotated `@Transient` — both `kotlin.jvm.Transient` and `kotlinx.serialization.Transient` count, so an entity that mixes lirp persistence annotations with `kotlinx.serialization` (e.g. a JavaFX entity whose `Property` mirrors are `@Transient`) never maps those mirrors as columns;
-- an `@Aggregate` reference (persisted as an FK scalar or junction table, not a plain column);
+- an `@ToOneAggregate` or `@ToManyAggregates` reference (persisted as an FK scalar or junction table, not a plain column);
 - a `private` backing field, or a computed property with no backing field and no delegate.
 
 Delegate-backed reactive properties (`var x by reactiveProperty(init)`) **are** persisted — the delegate is a backing form, not an exclusion signal.
@@ -137,7 +137,7 @@ Converters apply only to scalar `@PersistenceProperty` fields. KSP rejects conve
 
 - The primary key column (`override val id` or any column resolved as PK) — domain-typed IDs are out of scope.
 - `@Version` columns — optimistic locking requires the canonical numeric scalar type.
-- `@Aggregate` single-ref FK scalar columns — the FK column type is dictated by the referenced entity's primary-key type.
+- `@ToOneAggregate` single-ref FK scalar columns — the FK column type is dictated by the referenced entity's primary-key type.
 
 Each rejection emits a distinct KSP error naming the offending property FQN.
 
@@ -205,7 +205,7 @@ Default converters also apply to bare scalar **leaves inside an [`@Embeddable`](
 
 ### Where defaults do not apply
 
-- Like explicit converters, defaults are suppressed on the **primary-key**, **`@Version`**, and **`@Aggregate` FK** columns, whose scalar type is dictated by their role rather than a value mapping.
+- Like explicit converters, defaults are suppressed on the **primary-key**, **`@Version`**, and **`@ToOneAggregate` FK** columns, whose scalar type is dictated by their role rather than a value mapping.
 - Types lirp already maps natively — `LocalDate`, `LocalDateTime`, `UUID`, `BigDecimal` — have **no** built-in converter; they go through the [direct type-inference](#supported-column-types) path instead, so they are intentionally absent from the table above.
 - Like all `ColumnConverter`s, the defaults are consumed by the SQL persistence path only — see [JSON persistence](#json-persistence) below.
 
@@ -450,7 +450,7 @@ Like `ColumnConverter`, `@Embeddable` / `@Embedded` is currently consumed by the
 ## Element collections
 
 `@ElementCollection` persists a bounded collection of *value elements* — elements that have no
-independent identity (unlike `@Aggregate` references, which warrant junction tables and foreign-key
+independent identity (unlike `@ToManyAggregates` references, which warrant junction tables and foreign-key
 semantics). The collection is stored as a single JSON-array `TEXT` column on the entity's own table,
 with each element routed through a consumer-supplied [`ColumnConverter`](#custom-column-converters).
 

@@ -29,6 +29,7 @@ All implementations:
 - **Incremental updates** — only the affected bucket key changes on each source add/remove
 - **Natural key ordering** — `ConcurrentSkipListMap` backing preserves sorted bucket *keys* with CME-free iteration under concurrent reads
 - **Per-bucket entry ordering** — an optional `entryOrdering: Comparator<E>?` on the registry factory keeps each bucket's `List<E>` sorted incrementally (see [Per-Bucket Entry Ordering](#per-bucket-entry-ordering))
+- **Bucket-level ordering** — optional `bucketKeyOrdering: Comparator<PK>?` and, on the value-transform variants, `bucketValueOrdering: Comparator<V>?` on the registry factories control the order the *buckets themselves* are iterated (`entries` / `keys` / `values` and the FX `ObservableMap`), maintained incrementally (see [Bucket-Level Ordering](#bucket-level-ordering))
 - **Read-only** — mutation methods throw `UnsupportedOperationException`; all mutations flow through the source collection
 - **Empty bucket cleanup** — removing the last entity from a group removes the key entirely
 
@@ -161,6 +162,43 @@ val summaryByAlbum = registryProjection(
 ```
 
 `entryOrdering` is available on all four core registry factory overloads: `registryProjection` (with and without `valueTransform`) and `registryMultiKeyProjection` (with and without `valueTransform`). It is **not** available on the aggregate-source `projection` / `multiKeyProjection` factories.
+
+### Bucket-Level Ordering
+
+`entryOrdering` sorts items *within* a bucket. **Bucket-level ordering** controls the order the buckets *themselves* are iterated — a projection's `entries`, `keys`, and `values`. Two comparators drive it, and they are not interchangeable:
+
+- **`bucketKeyOrdering: Comparator<PK>`** — orders buckets by their key. Available on every registry factory. Use it when the key type already carries the sort dimension.
+- **`bucketValueOrdering: Comparator<V>`** — orders buckets by their transformed value. Available on the value-transform variants only (there is no `V` to compare on an identity `Map<PK, List<E>>`). Use it when the desired order derives from data on the value rather than from the key.
+
+```kotlin
+// Order the genre buckets by the genre key (Comparator<PK>)
+val itemsByGenre = registryMultiKeyProjection(
+    trackRepo,
+    keyExtractor = { it.genres },
+    bucketKeyOrdering = compareBy { it }          // buckets iterate in genre order
+)
+
+// Order the album buckets by a value derived from the bucket (Comparator<V>)
+data class AlbumSummary(val album: String, val displayTitle: String, val trackCount: Int)
+
+val summaryByAlbum = registryProjection(
+    trackRepo,
+    keyExtractor = { it.albumName },
+    bucketValueOrdering = compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle }
+) { album, tracks ->
+    AlbumSummary(album, tracks.first().title, tracks.size)
+}
+// summaryByAlbum.values iterate in displayTitle order — even when the album key's
+// natural order differs from the order you want the buckets presented in.
+```
+
+Ordering semantics:
+
+- **Composition and tiebreak** — the two comparators compose: `bucketValueOrdering` is primary, `bucketKeyOrdering` breaks ties when two buckets' values compare equal, and **PK natural order is the mandatory final tiebreak**. The PK tiebreak is not cosmetic — it guarantees a total order so two distinct keys whose values compare equal are never collapsed into one bucket.
+- **Incremental maintenance** — bucket order is maintained as buckets are created, removed, and re-keyed, without re-sorting the whole projection on every change. A value change that moves one bucket repositions only that bucket.
+- **Default (no comparator)** — buckets iterate in **PK natural order**. This is a change for value-transform registry projections, which previously exposed `entries` / `keys` / `values` in unspecified hash order; they now match the identity variants. The change is binary compatible and is **not** a breaking API change — supplying no comparator affects iteration order only. Identity projections were already PK-sorted via their `ConcurrentSkipListMap` backing and are unchanged.
+
+`bucketKeyOrdering` is available on all four core registry factory overloads; `bucketValueOrdering` is available on the two value-transform overloads (`registryProjection` and `registryMultiKeyProjection`, each with a `valueTransform`). Neither is available on the aggregate-source `projection` / `multiKeyProjection` factories.
 
 ### Lifecycle — closing registry-backed projections
 
@@ -342,6 +380,31 @@ val statsByGenre = registryFxMultiKeyProjection(
 
 All ordering semantics (sorted insert, incremental remove, reposition-on-mutation, stable-after-equals) are the same as the `lirp-core` registry variants. `entryOrdering` is available on all six registry-FX factory overloads (`registryFxProjection`, `registryFxMultiKeyProjection`, and their value-transform / two-phase variants). It is not available on the aggregate-source `fxProjection` / `fxMultiKeyProjection` factories.
 
+### Bucket-Level Ordering (FX)
+
+The FX registry factories accept the same `bucketKeyOrdering: Comparator<PK>?` and `bucketValueOrdering: Comparator<V>?` parameters. Ordering is applied **before the FX-thread pulse**, so the `ObservableMap` is already ordered when listeners fire — a bound control iterating `keys` observes the requested bucket order without a separate sort step:
+
+```kotlin
+// Registry FX, multi-key: genre buckets iterate in genre-key order
+val itemsByGenre = registryFxMultiKeyProjection(
+    trackRepo,
+    keyExtractor = { it.genres },
+    bucketKeyOrdering = compareBy { it }
+)
+
+// Registry FX, value-transform: album buckets iterate by a value-derived order
+val statsByAlbum = registryFxProjection(
+    trackRepo,
+    { it.albumName },
+    bucketValueOrdering = compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle }
+) { album, tracks ->
+    AlbumStats(album, tracks.first().title, tracks.size)
+}
+statsByAlbum.addListener(MapChangeListener { /* keys() already in displayTitle order */ })
+```
+
+Composition (value → key → PK-natural tiebreak), incremental maintenance, and the PK-natural default all behave exactly as in the [`lirp-core` variants](#bucket-level-ordering). `bucketKeyOrdering` is available on all six registry-FX factory overloads; `bucketValueOrdering` is available on the four value-transform overloads (`registryFxProjection` / `registryFxMultiKeyProjection`, each in its single-lambda and two-phase forms). Neither is available on the aggregate-source `fxProjection` / `fxMultiKeyProjection` factories.
+
 ### Lifecycle — closing registry-backed FX projections
 
 `RegistryFxProjection`, `RegistryFxMultiKeyProjection`, and their value-transform variants hold a live `CrudEvent` subscription from first access and implement `AutoCloseable`. Create them once per long-lived owner (e.g. a property delegate), or `close()` them when discarding a transient projection to release the core subscription and update subscription:
@@ -499,7 +562,7 @@ Subscribing to both simultaneously is valid and produces no double-delivery. Clo
 
 ## Thread Safety
 
-All projection maps use `ConcurrentSkipListMap` as the backing bucket store (value-transform views cache derived values in a `ConcurrentHashMap`). Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection or registry mutates from a different thread concurrently with iteration, including concurrent multi-key key-set churn.
+All projection maps use `ConcurrentSkipListMap` as the backing bucket store. Value-transform views cache derived values in a `ConcurrentHashMap` and maintain a separate ordered index (a `TreeMap`, whose comparator is the resolved bucket ordering — PK natural order by default) that determines their exposed iteration order; `entries` / `keys` / `values` on a value-transform view return a stable ordered snapshot taken under a short lock. Iteration over `keys`, `values`, `entries`, plus calls to `size`, `containsKey`, and `get`, never throw `ConcurrentModificationException` — even when the source collection or registry mutates from a different thread concurrently with iteration, including concurrent multi-key key-set churn.
 
 Readers observe a **weakly-consistent** snapshot of map state at the point of access. Entries added concurrently may or may not be visible mid-iteration; iteration finishes without error in either case. The projection does not provide cross-thread atomicity for compound read-modify-write of an individual bucket — that contract is unchanged from the existing single-thread mutation model. Mutations still flow through the source collection's projection callback (lirp-core) or `ListChangeListener` / `SetChangeListener` (lirp-fx), and those callbacks fire on the same thread that performed the source mutation.
 

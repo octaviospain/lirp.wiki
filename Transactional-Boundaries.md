@@ -181,7 +181,7 @@ exactly as if the mutations had been a single transaction.
 
 ### No Arbitrary Multi-Aggregate Transactions
 
-The [`transaction { }` block](#the-transaction--block) gives you an atomic boundary over a
+The [`transaction { }` block](#the-transaction---block) gives you an atomic boundary over a
 **single repository**, and it will atomically cascade into child `SqlRepository` instances that
 share the **same `DataSource`**. What it does **not** provide is a general transaction that spans
 two unrelated repositories, repositories backed by **different** `DataSource`s, or a mix of store
@@ -201,14 +201,19 @@ scaffold. The design stance is that consumers know their domain best; LIRP provi
 building blocks (`CrudEvent` stream, `Conflict` event, `MutationEvent` on entities) and the
 composition is yours.
 
-### No Outbox Pattern
+### Durable Event Delivery
 
-`CrudEvent`s are in-memory `SharedFlow` emissions — they do not survive process restart or crash
-between repository flush and subscriber delivery. If your downstream system (search indexer,
-reporting ETL, another service) requires a durable event log, subscribe to the repository
-`CrudEvent` stream and write to your own outbox table in the same transaction as your local
-work. The in-process event stream is a convenience for near-real-time consumers, not a system of
-record.
+LIRP ships a transactional outbox in the `lirp-kafka` module (`KafkaOutboxSqlRepository`) for
+durable, at-least-once delivery of domain events to Kafka. Entity mutations are co-inserted into
+the `lirp_kafka_outbox` table in the same JDBC commit that persists the entity row, and a
+background relay publishes them to Kafka with mark-sent-after-ACK semantics. See
+[Kafka Integration](Kafka-Integration) for architecture, setup, and delivery semantics.
+
+The in-process `CrudEvent` `SharedFlow` is a separate mechanism — it emits immediately in memory
+and is useful for near-real-time in-process consumers (UI reactivity, projections). It does not
+survive process restart or a crash between repository flush and subscriber delivery. For
+downstream systems that require a durable event log (search indexers, reporting ETLs, other
+services), use the `lirp-kafka` transactional outbox rather than the in-process stream.
 
 ### No Pessimistic Locking
 
@@ -376,8 +381,10 @@ fun wireOrderCustomerSaga(orderRepo: SqlRepository<Int, Order>, customerRepo: Sq
 - **Saga state marker.** The example uses `order.version == 0L` as a rough "freshly created"
   marker. For production sagas, a dedicated state field (`saga_status: PENDING | COMMITTED | COMPENSATED`)
   is more robust.
-- **No durable replay.** The in-process `CrudEvent` stream is lost on crash. For durability,
-  subscribe and log to your own outbox table — LIRP does not embed one (see Non-Guarantees).
+- **No durable replay via the in-process stream.** The in-process `CrudEvent` stream is lost on
+  crash or restart. For durable replay, use LIRP's built-in transactional outbox:
+  `lirp-kafka` / `KafkaOutboxSqlRepository` writes events atomically with entity rows and
+  delivers them to Kafka with at-least-once semantics. See [Kafka Integration](Kafka-Integration).
 
 ---
 

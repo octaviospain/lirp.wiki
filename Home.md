@@ -126,16 +126,24 @@ repo.subscribe(CrudEvent.Type.DELETE) { event ->
 
 | Page | Contents |
 |------|----------|
+| [Consuming LIRP](Consuming-LIRP) | Adding LIRP to a project — Gradle (SQL plugin or manual KSP) and Maven build paths, compatibility matrix, setup troubleshooting |
+| [Architecture Overview](Architecture-Overview) | High-level map of how the modules fit together and how a mutation travels from a reactive property to a persistence backend |
 | [Core Concepts](Core-Concepts) | Reactive entities, `reactiveProperty()` delegate, lazy publishers, event system, subscription patterns |
 | [DDD & Aggregates](DDD-and-Aggregates) | `@ToOneAggregate`, `@ToManyAggregates`, `aggregate()`, `aggregateList()`, `aggregateSet()`, bubble-up, cascade, `@LirpRepository`, context scoping |
 | [Persistence](Persistence) | Persistence abstraction overview, class hierarchy, `PersistentRepository`, `PersistentRepositoryBase` |
 | [SQL Persistence](SQL-Persistence) | `SqlRepository`, configuration, CRUD, optimistic locking, dialect support |
 | [SQL Mappings](SQL-Mappings) | Column types, custom converters, `@Embeddable`/`@Embedded`, `@ElementCollection`, `@PersistenceCreator`, `@Indexed`, UUID storage |
 | [SQL Schema & Relationships](SQL-Schema-and-Relationships) | Auto table creation, foreign keys, junction tables, `SqlTableDef` capability interfaces, dialect notes |
+| [Transactional Boundaries](Transactional-Boundaries) | The `transaction { }` block, atomicity guarantees and non-guarantees, `@Version` conflicts inside a transaction, cross-aggregate coordination |
 | [Query DSL](Query-DSL) | Type-safe filtering, ordering, pagination with automatic index routing; cross-aggregate `via`; `explainQuery` / `queryWithDiagnostics` (EXPLAIN) diagnostics |
 | [Soft Delete](Soft-Delete) | First-class `softDelete()`/`restore()`, default-exclude reads with `includeDeleted()`/`onlyDeleted()`, cascade modes, `SOFT_DELETE`/`RESTORE` events, KSP `deleted_at` column |
+| [Projection Maps](Projection-Maps) | Read-only derived `Map<PK, List<E>>` views grouped by a secondary key; core and JavaFX projections, lifecycle and closing |
 | [JSON Persistence](JSON-Persistence) | `VolatileRepository`, `JsonFileRepository`, debounced writes, polymorphic serialization, reactive primitives |
+| [Kafka Integration](Kafka-Integration) | Transactional-outbox Kafka publishing — `KafkaOutboxSqlRepository`, outbox relay, serialization (CloudEvents) / topic SPIs, at-least-once + idempotency + dead-letter, and the inbound-consumption DIY pattern |
+| [JavaFX Integration](JavaFX-Integration) | `lirp-fx` — `fxAggregateList()`/`fxAggregateSet()`, scalar FX delegates, read-only `ObservableMap` projections, FX-thread dispatch |
 | [Java Interop](Java-Interop) | Full Java examples for entities, repositories, subscriptions, JSON persistence |
+| [Desktop & Embedded Setup](Desktop-Embedded-Setup) | SQLite as a fourth dialect for desktop, embedded, and single-process scenarios |
+| [Performance Benchmarks](Performance-Benchmarks) | JMH benchmark results across repository backends and operations |
 | [Glossary](Glossary) | Canonical one-line definitions for every core LIRP term, each linked to its detailed page |
 
 **Next:** [Core Concepts](Core-Concepts) · **Reference:** [Glossary](Glossary)

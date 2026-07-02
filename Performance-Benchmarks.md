@@ -368,3 +368,11 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 | 1  | 223 | 344 | 892.30 | n/a |
 | 5  | 237 | 356 | 1052.74 | n/a |
 | 10 | 175 | 287 | 1094 | n/a |
+
+---
+
+## See Also
+
+- **[Persistence](Persistence)** — the debounced write pipeline these benchmarks measure
+- **[SQL Persistence](SQL-Persistence)** — `SqlRepository` configuration and CRUD
+- **[JSON Persistence](JSON-Persistence)** — `VolatileRepository` and `JsonFileRepository`

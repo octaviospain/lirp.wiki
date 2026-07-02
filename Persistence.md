@@ -365,6 +365,7 @@ DDD cascade modes declared on `@ToOneAggregate` and `@ToManyAggregates` referenc
 
 - **[SQL Persistence](SQL-Persistence)** — Setup, configuration, annotations, CRUD, dialects
 - **[JSON Persistence](JSON-Persistence)** — VolatileRepository, JsonFileRepository, debounced writes, reactive primitives
+- **[Performance Benchmarks](Performance-Benchmarks)** — JMH measurements of the write pipeline and repository backends
 
 ---
 

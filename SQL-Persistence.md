@@ -418,8 +418,8 @@ Auto table creation and the schema it produces are covered in [SQL Schema and Re
 | MySQL | Supported | `com.mysql:mysql-connector-j` |
 | MariaDB | Supported | `org.mariadb.jdbc:mariadb-java-client` |
 | SQLite | Supported | `org.xerial:sqlite-jdbc` (see [Desktop & Embedded Setup](Desktop-Embedded-Setup)) |
-| MS SQL Server | Planned | — |
-| Oracle | Planned | — |
+| MS SQL Server | Untested | — |
+| Oracle | Untested | — |
 
 Relationship-level dialect caveats (FK installation, SQLite per-connection `PRAGMA foreign_keys`) are documented in [SQL Schema and Relationships → Dialect Notes](SQL-Schema-and-Relationships#dialect-notes).
 

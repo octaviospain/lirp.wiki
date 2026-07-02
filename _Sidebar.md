@@ -12,6 +12,7 @@
   * [Desktop & Embedded Setup](Desktop-Embedded-Setup)
   * [JSON Persistence](JSON-Persistence)
   * [Transactional Boundaries](Transactional-Boundaries)
+  * [Kafka Integration](Kafka-Integration)
 * [Query DSL](Query-DSL)
 * [Soft Delete](Soft-Delete)
 * [Projection Maps](Projection-Maps)

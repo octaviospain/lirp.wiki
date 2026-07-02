@@ -264,6 +264,8 @@ projection maps therefore reflect the default-exclude view without any extra wir
 
 ## Migration (Breaking Change)
 
+_Applies to 3.1.0._
+
 `StandardCrudEvent.SoftDelete` and `StandardCrudEvent.Restore` are new subtypes of the sealed
 `CrudEvent` hierarchy. Any **exhaustive** `when` expression over `CrudEvent` or `StandardCrudEvent`
 will no longer compile until it handles the new cases:

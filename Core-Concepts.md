@@ -437,7 +437,7 @@ When an entity holds a `mutableAggregateList` or `mutableAggregateSet` delegate,
 | `REPLACE` | 403 | `set(index, e)` | `[newElement]` | `[oldElement]` |
 | `CLEAR` | 404 | `clear()` | empty | all prior elements |
 
-Event type codes are in the 400 range, separate from `CrudEvent` codes (100–900) and `MutationEvent.Type` codes (`PROPERTY_CHANGED` 302, `BATCH_CHANGED` 303).
+Event type codes are in the 400 range, separate from `CrudEvent` codes (100–960) and `MutationEvent.Type` codes (`PROPERTY_CHANGED` 302, `BATCH_CHANGED` 303).
 
 ### Diff Payload
 
@@ -556,7 +556,7 @@ playlist.subscribe { event ->
 
 > Matching is name-based, so two unrelated entity types that share a property name (`name`, `title`, `id`) both pass the filter. Within a single entity's event stream this is unambiguous; when unwrapping a heterogeneous bubble-up stream, pass the property reference of the child type you actually expect.
 
-### Migration Note
+### Migration Note (3.1.0)
 
 `AggregateMutationEvent.childEvent` was widened from `MutationEvent<*, *>` to `LirpEvent<*>` to accommodate `CollectionChangeEvent` (which is not a `MutationEvent`). Subscribers that previously cast `childEvent` to `MutationEvent<*, *>` must now use an `is` check:
 

@@ -23,7 +23,7 @@ Propagation of a child entity's mutation events to the parent aggregate's subscr
 A delegated property declared as `var x by reactiveProperty(initial)` that emits a `MutationEvent` to the entity's subscribers on assignment, with no overhead until first observed. See [Core Concepts](Core-Concepts).
 
 ### Reactive entity
-A domain object extending `ReactiveEntityBase<K, E>` whose properties are reactive and whose lifecycle integrates with repositories. See [Core Concepts](Core-Concepts).
+A domain object extending `ReactiveEntityBase<K, R : ReactiveEntity<K, R>>` whose properties are reactive and whose lifecycle integrates with repositories. `R` is the recursive self-type (the entity refers to its own concrete type). See [Core Concepts](Core-Concepts).
 
 ### `MutationEvent`
 The entity-level event emitted when a reactive property changes (`PropertyChanged`) or a child mutation bubbles up (`AggregateMutationEvent`). Delivered to entity-level subscribers. See [Core Concepts](Core-Concepts).
@@ -41,7 +41,7 @@ The internal entity store and reference-binding machinery (`RegistryBase`) share
 The runtime scope that resolves aggregate references to the repositories that own their target entities. Provides test isolation between independent contexts. See [Core Concepts](Core-Concepts).
 
 ### Debounce / write pipeline
-The background coroutine that batches persistence writes, flushing after an idle window (default 100 ms) or a maximum interval (max 1 s). Reads never wait on it; an uncommitted mutation can be lost on a crash before flush. See [Persistence](Persistence).
+The background coroutine that batches persistence writes, flushing after an idle window (default 100 ms; `JsonFileRepository` overrides it to 300 ms) or a maximum interval (max 1 s). Reads never wait on it; an uncommitted mutation can be lost on a crash before flush. See [Persistence](Persistence).
 
 ### Optimistic locking
 Concurrency control via a `@Version` property: UPDATE/DELETE are version-guarded, and a stale write surfaces as a `Conflict` event carrying the canonical state instead of overwriting. See [Transactional Boundaries](Transactional-Boundaries).

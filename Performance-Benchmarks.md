@@ -371,6 +371,48 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 
 ---
 
+---
+
+## Section 7 — JDK 25 + Compact Object Headers: Per-Entity Footprint Delta
+
+**Measurement date:** 2026-07-09
+**Configuration:** 1 warmup iteration, 3 measurement iterations, 1 fork (JDK version effect isolated — both runs on JDK 25)
+
+### 7.1 Environment for This Run
+
+| Attribute         | Value                                                       |
+|-------------------|-------------------------------------------------------------|
+| JVM               | openjdk version "25.0.3" 2026-04-15 (BellSoft Liberica JVM)         |
+| OS                | Linux 7.1.3-arch1-1 (x86_64)                               |
+| CPU               | 13th Gen Intel(R) Core(TM) i7-13700                         |
+| RAM               | 63 GB                                                       |
+| JMH               | 1.37                                                        |
+| JVM args (OFF)    | `--add-opens` for JOL reflection access, `-Djol.magicFieldOffset=true` |
+| JVM args (ON)     | Same as OFF plus `-XX:+UseCompactObjectHeaders`             |
+
+Both runs use the same JDK 25 build so the measured delta isolates the compact-header effect from any JDK-version change. For context: the pre-upgrade baseline (Sections 1–6) was collected on OpenJDK 21 — comparing those figures directly against a JDK-25 run would conflate JDK-version and compact-header effects.
+
+### 7.2 JOL Heap Per Entity (heapPerEntityWithSubscribers, `BenchmarkEntity`)
+
+`GraphLayout.parseInstance(entity).totalSize()` measures the full reachable object graph of one entity, including publisher, subscriber list, and all backing fields.
+
+| Subscriber Count | Headers OFF (bytes) | Headers ON (bytes) | Reduction (bytes) | Reduction (%) |
+|-----------------|--------------------|--------------------|-------------------|---------------|
+| 0               | 65,792             | 58,248             | 7,544             | 11.5%         |
+| 1               | 67,784             | 60,032             | 7,752             | 11.4%         |
+| 5               | 67,800             | 60,048             | 7,752             | 11.4%         |
+| 10              | 67,816             | 60,072             | 7,744             | 11.4%         |
+
+The consistent ~11.4% reduction across all subscriber counts reflects the 12→8 byte header compression on every object in the entity graph (the entity itself, its `FlowEventPublisher`, `SharedFlow` buffer, subscriber `Job` entries, and `ConcurrentHashMap` nodes in the backing store). Because LIRP keeps the entire repository resident in a `ConcurrentHashMap`, this saving scales with entity count: a repository of 50,000 entities saves approximately **370 MB** of object graph space (50,000 × ~7.7 kB reduction).
+
+### 7.3 Configuring Compact Object Headers
+
+`-XX:+UseCompactObjectHeaders` is a product flag in JDK 25 (JEP 519) — no `-XX:+UnlockExperimentalVMOptions` is needed. It is opt-in and not the default. The flag is **not compatible with ZGC on x64**; the G1 collector (the JVM default) works correctly with it.
+
+LIRP's benchmark and test JVMs are automatically configured with this flag when running on JDK 25 (guarded to avoid breaking developers or CI runners on earlier JDKs). Consumers running their own applications on JDK 25 can realize the same reduction — see the note in the [README Performance section](../README.md#performance).
+
+---
+
 ## See Also
 
 - **[Persistence](Persistence)** — the debounced write pipeline these benchmarks measure

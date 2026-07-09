@@ -1,6 +1,6 @@
 # Performance Benchmarks
 
-**Date:** 2026-06-14
+**Date:** 2026-07-10
 **Configuration:** 2 warmup iterations, 3 measurement iterations, 1 fork (per JMH recommendation for initial profiling runs)
 
 ---
@@ -11,8 +11,8 @@
 
 | Attribute         | Value                                                       |
 |-------------------|-------------------------------------------------------------|
-| JVM               | openjdk version "21.0.11" 2026-04-21                                           |
-| OS                | Linux 7.0.11-arch1-1 (x86_64)                                            |
+| JVM               | openjdk version "25.0.3" 2026-04-21 LTS                                           |
+| OS                | Linux 7.1.3-arch1-1 (x86_64)                                            |
 | CPU               | 13th Gen Intel(R) Core(TM) i7-13700                                             |
 | RAM               | 63 GB                                             |
 | Database          | H2 (in-memory, per-trial isolated)                          |
@@ -29,19 +29,19 @@
 
 | Entity Count | add() ops/s | Δ vs prev |
 |-------------|-------------|------------|
-| 100         | 565,355     | -1.0% (worse) |
-| 1,000       | 577,033    | -6.5% (worse) |
-| 10,000      | 563,420   | -6.3% (worse) |
-| 50,000      | 552,947   | -10.3% (worse) |
+| 100         | 742,937     | +31.4% (better) |
+| 1,000       | 770,439    | +33.5% (better) |
+| 10,000      | 776,004   | +37.7% (better) |
+| 50,000      | 765,987   | +38.5% (better) |
 
 ### 1.2 VolatileRepository — findById() Latency (ns/op)
 
 | Entity Count | Mean  | p50  | p95  | p99  | Δ vs prev |
 |-------------|-------|------|------|------|------------|
-| 100         | 29.17 ns | 28 | 30 | 31 | +5.0% (worse) |
-| 1,000       | 29.17 ns | 27 | 29 | 41 | +6.8% (worse) |
-| 10,000      | 28.43 ns | 26 | 29 | 41 | +6.8% (worse) |
-| 50,000      | 30.16 ns | 26 | 29 | 31 | +14.8% (worse) |
+| 100         | 26.33 ns | 25 | 27 | 38 | -12.1% (better) |
+| 1,000       | 26.15 ns | 24 | 30 | 40 | -10.7% (better) |
+| 10,000      | 25.61 ns | 24 | 26 | 30 | -13.4% (better) |
+| 50,000      | 25.34 ns | 24 | 26 | 29 | -20.7% (better) |
 
 `findById` uses `ConcurrentHashMap.get` — O(1) with no performance degradation at higher entity counts.
 
@@ -51,19 +51,19 @@
 
 | Entity Count | add() ops/s | Δ vs prev |
 |-------------|-------------|------------|
-| 100         | 97,986   | +0.5% (better) |
-| 1,000       | 96,146  | +10.4% (better) |
-| 10,000      | 81,758 | -3.8% (worse) |
-| 50,000      | 92,372 | -1.7% (worse) |
+| 100         | 95,475   | -2.6% (worse) |
+| 1,000       | 88,651  | -7.8% (worse) |
+| 10,000      | 94,515 | +15.6% (better) |
+| 50,000      | 92,626 | +0.3% (better) |
 
 ### 1.4 SqlRepository — findById() Latency (ns/op)
 
 | Entity Count | Mean  | p50  | p95  | p99  | Δ vs prev |
 |-------------|-------|------|------|------|------------|
-| 100         | 25.79 ns | 25 | 26 | 31 | +0.5% (worse) |
-| 1,000       | 25.05 ns | 24 | 26 | 30 | -5.9% (better) |
-| 10,000      | 25.06 ns | 24 | 25 | 30 | +1.2% (worse) |
-| 50,000      | 24.90 ns | 24 | 25 | 29 | -0.3% (better) |
+| 100         | 25.60 ns | 25 | 26 | 30 | -2.3% (better) |
+| 1,000       | 27.12 ns | 24 | 25 | 29 | +8.3% (worse) |
+| 10,000      | 24.31 ns | 24 | 25 | 29 | -1.4% (better) |
+| 50,000      | 24.43 ns | 24 | 26 | 29 | +1.2% (worse) |
 
 ### 1.5 SqlRepository — findByLabel() Latency (SQL WHERE lookup, ns/op)
 
@@ -71,10 +71,10 @@ This measures a direct SQL WHERE clause column lookup, which involves a full tab
 
 | Entity Count | Mean        | p50         | p95         | p99         | Δ vs prev |
 |-------------|-------------|-------------|-------------|-------------|------------|
-| 100         | 11,337 ns | 11,152 | 11,440 | 14,080 | -0.7% (better) |
-| 1,000       | 43,071 ns | 42,496 | 45,440 | 51,392 | +2.5% (worse) |
-| 10,000      | 392,981 ns | 390,144 | 405,504 | 440,771 | +1.4% (worse) |
-| 50,000      | 1,892,257 ns | 1,871,872 | 2,000,896 | 2,158,592 | -1.7% (better) |
+| 100         | 10,660 ns | 10,480 | 10,800 | 12,736 | -2.9% (better) |
+| 1,000       | 41,235 ns | 41,088 | 42,624 | 45,440 | -6.6% (better) |
+| 10,000      | 347,528 ns | 346,112 | 359,424 | 372,736 | -7.0% (better) |
+| 50,000      | 1,885,138 ns | 1,861,632 | 1,949,696 | 2,744,320 | -3.6% (better) |
 
 ### 1.6 SqlRepository — mutationFlush Latency (µs/op)
 
@@ -82,19 +82,19 @@ This measures a direct SQL WHERE clause column lookup, which involves a full tab
 
 | Entity Count | Mean          | p50           | p95           | p99           | Δ vs prev |
 |-------------|---------------|---------------|---------------|---------------|------------|
-| 100         | 41.95 µs | 38.98 | 49.54 | 59.55 | -10.8% (better) |
-| 1,000       | 425.17 µs | 412.16 | 467.53 | 647.67 | +1.2% (worse) |
-| 10,000      | 3,986 µs | 3,953 | 4,300 | 6,061 | +1.8% (worse) |
-| 50,000      | 20,500 µs | 19,661 | 25,423 | 35,127 | -3.5% (better) |
+| 100         | 40.80 µs | 39.42 | 48.13 | 57.98 | -3.4% (better) |
+| 1,000       | 355.59 µs | 346.11 | 378.37 | 472.86 | -13.4% (better) |
+| 10,000      | 3,580 µs | 3,539 | 3,764 | 6,772 | -6.8% (better) |
+| 50,000      | 19,216 µs | 18,809 | 20,231 | 36,241 | -4.3% (better) |
 
 ### 1.7 JsonFileRepository — add() Throughput
 
 | Entity Count | add() ops/s | Δ vs prev |
 |-------------|-------------|------------|
-| 100         | 147,345   | +4.3% (better) |
-| 1,000       | 142,708  | -4.3% (worse) |
-| 10,000      | — | n/a |
-| 50,000      | 143,159 | -3.0% (worse) |
+| 100         | 128,079   | -13.1% (worse) |
+| 1,000       | 128,380  | -10.0% (worse) |
+| 10,000      | 128,957 | n/a |
+| 50,000      | 126,690 | -11.5% (worse) |
 
 ### 1.8 JsonFileRepository — mutationFlush Latency (µs/op)
 
@@ -102,10 +102,10 @@ This measures a direct SQL WHERE clause column lookup, which involves a full tab
 
 | Entity Count | Mean       | p50        | p95        | p99        | Δ vs prev |
 |-------------|------------|------------|------------|------------|------------|
-| 100         | 580.18 µs | 570.37 | 625.66 | 856.15 | +3.7% (worse) |
-| 1,000       | 5,953 µs | 5,906 | 6,160 | 7,007 | +0.9% (worse) |
-| 10,000      | 60,950 µs | 60,228 | 65,762 | 69,624 | +1.0% (worse) |
-| 50,000      | 322,572 µs | 323,486 | 349,700 | 357,040 | -1.1% (better) |
+| 100         | 573.25 µs | 569.34 | 594.94 | 679.94 | -9.6% (better) |
+| 1,000       | 5,863 µs | 5,849 | 6,042 | 6,709 | -11.5% (better) |
+| 10,000      | 57,925 µs | 57,475 | 61,407 | 64,016 | -12.9% (better) |
+| 50,000      | 321,308 µs | 312,476 | 357,040 | 361,234 | -4.8% (better) |
 
 ### 1.9 Initialization Time (ms, SingleShotTime)
 
@@ -113,10 +113,10 @@ Cold-start initialization — from constructor to all entities loaded and indexe
 
 | Entity Count | VolatileRepository | SqlRepository | JsonFileRepository | Δ vs prev |
 |-------------|-------------------|---------------|-------------------|------------|
-| 100         | 1.22 ms | 3.70 ms | 3.67 ms | +8.0% (worse) |
-| 1,000       | 3.31 ms | 10.36 ms | 12.39 ms | -20.6% (better) |
-| 10,000      | 20.45 ms | 60.58 ms | 68.27 ms | +18.3% (worse) |
-| 50,000      | 96.35 ms | 283.14 ms | 329.92 ms | +30.2% (worse) |
+| 100         | 0.959 ms | 3.12 ms | 3.00 ms | -2.5% (better) |
+| 1,000       | 2.87 ms | 11.24 ms | 12.29 ms | -46.9% (better) |
+| 10,000      | 16.85 ms | 55.77 ms | 62.96 ms | -12.1% (better) |
+| 50,000      | 79.91 ms | 275.04 ms | 322.73 ms | -18.0% (better) |
 
 ---
 
@@ -140,19 +140,19 @@ Both sides use separate H2 in-memory databases. The lirp side uses the debounce 
 
 | Entity Count | SqlRepository | Direct Exposed | Δ vs prev |
 |-------------|---------------|----------------|------------|
-| 100         | 154,576     | 152,136   | -2.0% (worse) |
-| 1,000       | 158,877    | 152,856  | +5.1% (better) |
-| 10,000      | 145,638   | 157,069 | -3.2% (worse) |
-| 50,000      | 148,787   | 161,584 | +2.8% (better) |
+| 100         | 130,377     | 169,919   | -15.7% (worse) |
+| 1,000       | 129,531    | 169,509  | -18.5% (worse) |
+| 10,000      | 140,333   | 165,277 | -3.6% (worse) |
+| 50,000      | 137,728   | 170,520 | -7.4% (worse) |
 
 **findById() Latency (ns/op, p50):**
 
 | Entity Count | SqlRepository | Direct Exposed | Δ vs prev |
 |-------------|---------------|----------------|------------|
-| 100         | 27 ns | 7,752 ns | +8.0% (worse) |
-| 1,000       | 26 ns | 8,512 ns | +8.3% (worse) |
-| 10,000      | 26 ns | 7,968 ns | +4.0% (worse) |
-| 50,000      | 26 ns | 7,112 ns | +8.3% (worse) |
+| 100         | 25 ns | 7,288 ns | ≈ 0% |
+| 1,000       | 24 ns | 7,200 ns | ≈ 0% |
+| 10,000      | 25 ns | 6,416 ns | ≈ 0% |
+| 50,000      | 25 ns | 6,384 ns | ≈ 0% |
 
 SqlRepository `findById` reads from the in-memory `ConcurrentHashMap` (O(1)). Direct Exposed `findById` executes a SQL `SELECT WHERE id = ?` per call.
 
@@ -162,10 +162,10 @@ SqlRepository `findById` reads from the in-memory `ConcurrentHashMap` (O(1)). Di
 
 | Entity Count | SqlRepository | JPA/Hibernate | Δ vs prev |
 |-------------|---------------|---------------|------------|
-| 100         | 158,620 | 807 | -2.0% (worse) |
-| 1,000       | 155,713 | 811 | +3.9% (better) |
-| 10,000      | 148,110 | 666 | +2.3% (better) |
-| 50,000      | 146,867 | 241 | -1.5% (worse) |
+| 100         | 128,776 | 4,917 | -18.8% (worse) |
+| 1,000       | 127,234 | 4,996 | -18.3% (worse) |
+| 10,000      | 131,078 | 4,991 | -11.5% (worse) |
+| 50,000      | 130,518 | 4,770 | -11.1% (worse) |
 
 JPA `add()` commits a transaction per call via Hibernate `EntityManager.persist()` + `flush()`. SqlRepository enqueues in-memory and batches SQL writes — this is the fundamental architectural difference.
 
@@ -173,10 +173,10 @@ JPA `add()` commits a transaction per call via Hibernate `EntityManager.persist(
 
 | Entity Count | SqlRepository | JPA/Hibernate | Δ vs prev |
 |-------------|---------------|---------------|------------|
-| 100         | 26 ns | 2,236 ns | +4.0% (worse) |
-| 1,000       | 26 ns | 2,916 ns | +8.3% (worse) |
-| 10,000      | 26 ns | 9,040 ns | +4.0% (worse) |
-| 50,000      | 26 ns | 56,192 ns | +8.3% (worse) |
+| 100         | 26 ns | 2,152 ns | ≈ 0% |
+| 1,000       | 25 ns | 3,276 ns | ≈ 0% |
+| 10,000      | 25 ns | 11,328 ns | ≈ 0% |
+| 50,000      | 25 ns | 76,672 ns | -3.8% (better) |
 
 ### 2.3 JsonFileRepository vs Raw kotlinx.serialization
 
@@ -184,10 +184,10 @@ JPA `add()` commits a transaction per call via Hibernate `EntityManager.persist(
 
 | Entity Count | JsonFileRepository | Raw Serialization | Δ vs prev |
 |-------------|-------------------|-------------------|------------|
-| 100         | 9.47 µs | 25.12 µs | -5.1% (better) |
-| 1,000       | — µs | 196.35 µs | n/a |
-| 10,000      | 10.21 µs | 2,236 µs | -2.9% (better) |
-| 50,000      | 10.53 µs | 15,958 µs | +2.2% (worse) |
+| 100         | 9.47 µs | 24.22 µs | -9.6% (better) |
+| 1,000       | 9.68 µs | 203.52 µs | -8.2% (better) |
+| 10,000      | 10.26 µs | 2,642 µs | -3.8% (better) |
+| 50,000      | 9.98 µs | 16,433 µs | -12.6% (better) |
 
 `jsonRepoAdd` enqueues the entity in-memory (no file I/O during add). Raw serialization re-encodes and rewrites the entire JSON file on every add call — this grows linearly with entity count.
 
@@ -195,10 +195,10 @@ JPA `add()` commits a transaction per call via Hibernate `EntityManager.persist(
 
 | Entity Count | JsonFileRepository | Raw Serialization | Δ vs prev |
 |-------------|-------------------|-------------------|------------|
-| 100         | 537.60 µs | 28.16 µs | +2.9% (worse) |
-| 1,000       | 5,087 µs | 209.41 µs | +2.3% (worse) |
-| 10,000      | 53,707 µs | 2,511 µs | +6.4% (worse) |
-| 50,000      | 268,304 µs | 15,942 µs | +3.0% (worse) |
+| 100         | 527.36 µs | 25.25 µs | -10.9% (better) |
+| 1,000       | 5,169 µs | 237.31 µs | -4.5% (better) |
+| 10,000      | 50,856 µs | 2,646 µs | -8.8% (better) |
+| 50,000      | 267,387 µs | 16,204 µs | -6.8% (better) |
 
 `jsonRepoMutationFlush` mutates one entity's property and forces a synchronous flush via `close()`. Raw serialization rewrites the full file per call. At equal repository size, lirp's debounce pipeline still amortizes I/O across many mutations in normal usage — this benchmark intentionally bypasses that to measure the close-time round-trip cost.
 
@@ -212,10 +212,10 @@ These measurements use `Runtime.getRuntime().totalMemory() - freeMemory()` delta
 
 | Entity Count | 0 Subscribers | 1 Subscriber | 5 Subscribers | 10 Subscribers | Δ vs prev |
 |-------------|--------------|--------------|---------------|----------------|------------|
-| 100         | 36.66 ms | 33.19 ms | 28.80 ms | 33.49 ms | +8.5% (worse) |
-| 1,000       | 28.46 ms | 31.50 ms | 32.68 ms | 33.89 ms | -9.6% (better) |
-| 10,000      | 35.90 ms | 35.66 ms | 37.62 ms | 45.33 ms | -12.3% (better) |
-| 50,000      | 118.69 ms | 118.39 ms | 110.46 ms | 122.32 ms | +12.4% (worse) |
+| 100         | 35.39 ms | 31.97 ms | 36.65 ms | 35.05 ms | +17.9% (worse) |
+| 1,000       | 36.64 ms | 28.96 ms | 35.44 ms | 34.45 ms | +16.2% (worse) |
+| 10,000      | 36.62 ms | 37.59 ms | 33.07 ms | 33.46 ms | +6.9% (worse) |
+| 50,000      | 120.74 ms | 127.47 ms | 127.83 ms | 118.97 ms | -12.2% (better) |
 
 ### 3.2 Heap Per Entity (JOL)
 
@@ -242,7 +242,7 @@ For applications exceeding these bounds, consider SQL-level pagination or stream
 
 ## Section 4 — lirp SqlRepository vs Direct JDBC (Zero-Overhead Baseline)
 
-**Date:** 2026-06-14
+**Date:** 2026-07-10
 **Configuration:** 2 warmup iterations, 3 measurement iterations, 1 fork
 
 This is the most direct comparison in the benchmark suite: lirp `SqlRepository` measured against raw `java.sql.PreparedStatement` with no ORM or framework overhead. Both sides use the same H2 in-memory engine with separate databases per trial.
@@ -257,10 +257,10 @@ Direct JDBC `add()` executes one `INSERT` + autoCommit per call. lirp `add()` en
 
 | Entity Count | lirp SqlRepository | Direct JDBC (baseline) | Δ vs prev |
 |-------------|-------------------|------------------------|------------|
-| 100         | 151,386 | 516,110 | -0.9% (worse) |
-| 1,000       | 144,349 | 512,601 | -2.7% (worse) |
-| 10,000      | 141,031 | 533,707 | +0.8% (better) |
-| 50,000      | 142,314 | 511,669 | -1.4% (worse) |
+| 100         | 132,639 | 620,212 | -12.4% (worse) |
+| 1,000       | 128,263 | 612,462 | -11.1% (worse) |
+| 10,000      | 134,054 | 610,453 | -4.9% (worse) |
+| 50,000      | 130,461 | 587,259 | -8.3% (worse) |
 
 **Interpretation:** Direct JDBC `add()` is faster here because each call is a single row insert with immediate autoCommit — tiny and constant. lirp `add()` has additional overhead from event publication, the debounce pipeline enqueue, and the in-memory map put. However, the lirp cost is also constant regardless of entity count — and critically, the SQL I/O cost is amortized across all inserts in a single batch transaction (see Section 4.3).
 
@@ -272,10 +272,10 @@ Direct JDBC `findById()` executes `SELECT ... WHERE id = ?` and reads the result
 
 | Entity Count | lirp SqlRepository (p50) | Direct JDBC (p50) | Δ vs prev |
 |-------------|--------------------------|-------------------|------------|
-| 100         | 25 ns | 938.00 ns | ≈ 0% |
-| 1,000       | 25 ns | 976.00 ns | +4.2% (worse) |
-| 10,000      | 25 ns | 967.00 ns | +4.2% (worse) |
-| 50,000      | 25 ns | 995.00 ns | +4.2% (worse) |
+| 100         | 26 ns | 901.00 ns | -7.1% (better) |
+| 1,000       | 24 ns | 921.00 ns | -7.7% (better) |
+| 10,000      | 25 ns | 956.00 ns | -3.8% (better) |
+| 50,000      | 25 ns | 935.00 ns | -3.8% (better) |
 
 **Interpretation:** lirp's in-memory cache delivers O(1) hash-map lookups. Direct JDBC requires a connection checkout, statement preparation, SQL execution, network round-trip to H2, and result-set deserialization — all within the same process but still significantly slower due to the SQL engine overhead. In production against a remote database, the JDBC gap widens further.
 
@@ -287,10 +287,10 @@ lirp `update` mutates one entity then calls `close()`, which flushes ALL entitie
 
 | Entity Count | lirp flush (p50)  | Direct JDBC single UPDATE (p50) | Δ vs prev |
 |-------------|-------------------|---------------------------------|------------|
-| 100         | 531.46 µs | 2.20 µs | +3.4% (worse) |
-| 1,000       | 4,809 µs | 2.29 µs | +2.8% (worse) |
-| 10,000      | 48,497 µs | 2.45 µs | -0.3% (better) |
-| 50,000      | 262,799 µs | 2.56 µs | +3.7% (worse) |
+| 100         | 549.89 µs | 2.11 µs | -6.6% (better) |
+| 1,000       | 4,948 µs | 2.22 µs | -9.9% (better) |
+| 10,000      | 50,397 µs | 2.36 µs | -7.5% (better) |
+| 50,000      | 256,508 µs | 2.54 µs | -8.6% (better) |
 
 **Interpretation:** This comparison is asymmetric by design: the lirp `close()` flush writes the **entire** repository in one transaction, while the JDBC baseline writes **one** row. The lirp batch's per-entity cost approaches JDBC's per-row cost as batch size increases, because transaction overhead is amortized across all rows.
 
@@ -321,16 +321,19 @@ After the JMH run, the `renderBenchmarkReport` task (wired via `finalizedBy`) re
 - `lirp-benchmark/build/reports/jmh/csv/*.csv` — one CSV per benchmark class
 - `lirp-benchmark/build/reports/jmh/Performance-Benchmarks.md` — this file, rendered from the template at `lirp-benchmark/scripts/Performance-Benchmarks.template.md`
 
+When a wiki checkout exists at `../lirp.wiki/Performance-Benchmarks.md`, the task passes it as the
+baseline automatically, so every numeric table in the rendered file already carries a `Δ vs prev`
+column labelled `(better)`/`(worse)` according to the metric's direction (throughput
+higher-is-better; latency, memory, and init time lower-is-better). No manual step is required.
+
 To publish to the wiki, copy the rendered file:
 
 ```bash
 cp lirp-benchmark/build/reports/jmh/Performance-Benchmarks.md ../lirp.wiki/Performance-Benchmarks.md
 ```
 
-To show how this run compares against the currently published numbers, render with `--baseline`
-pointing at the wiki copy before overwriting it. Every numeric table gains a `Δ vs prev` column
-labelled `(better)`/`(worse)` according to the metric's direction (throughput higher-is-better;
-latency, memory, and init time lower-is-better):
+To render manually against an explicit baseline (e.g. when the wiki lives elsewhere), pass
+`--baseline` yourself:
 
 ```bash
 python3 lirp-benchmark/scripts/render_benchmark_results.py \
@@ -353,10 +356,10 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 
 | Subscribers | p50 | p95 | p99 | Δ vs prev |
 |-------------|-----|-----|-----|------------|
-| 0  | 91 | 96 | 108 | n/a |
-| 1  | 133 | 147 | 154 | n/a |
-| 5  | 166 | 174 | 200 | n/a |
-| 10 | 225 | 234 | 270 | n/a |
+| 0  | 92 | 97 | 110 | ≈ 0% |
+| 1  | 124 | 135 | 144 | -1.6% (better) |
+| 5  | 167 | 178 | 193 | -1.2% (better) |
+| 10 | 225 | 238 | 253 | -3.4% (better) |
 
 ### 6.2 Async path — enqueue-to-channel latency (ns/op)
 
@@ -364,12 +367,31 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 
 | Subscribers | p50 | p95 | p99 | Δ vs prev |
 |-------------|-----|-----|-----|------------|
-| 0  | 91 | 95 | 108 | n/a |
-| 1  | 223 | 344 | 892.30 | n/a |
-| 5  | 237 | 356 | 1052.74 | n/a |
-| 10 | 175 | 287 | 1094 | n/a |
+| 0  | 90 | 94 | 105 | -1.1% (better) |
+| 1  | 170 | 311 | 414 | ≈ 0% |
+| 5  | 214 | 338 | 388 | -9.3% (better) |
+| 10 | 224 | 349 | 409 | -6.3% (better) |
 
 ---
+
+## Section 8 — Outbox Capture Overhead
+
+Measures the added write latency when `KafkaOutboxSqlRepository` is enabled — the synchronous
+in-commit cost of inserting one outbox row per entity change into `lirp_kafka_outbox` alongside
+the entity SQL write. The `outbox_off` row uses a plain `SqlRepository` as the zero-overhead
+baseline; the delta between rows is the per-flush cost a consumer pays to enable the outbox.
+
+Both configurations are backed by H2 in-memory with the same HikariCP pool; no relay process
+or Kafka broker is started during measurement.
+
+### 8.1 mutationFlush Latency: Outbox OFF vs ON (µs/op)
+
+| Entity Count | Outbox OFF (mean) | Outbox OFF (p99) | Outbox ON (mean) | Outbox ON (p99) | Δ vs prev |
+|-------------|-------------------|------------------|------------------|-----------------|------------|
+| 100         | 37.28 µs | 52.67 | 40.01 µs | 46.02 | -22.3% (better) |
+| 1,000       | 350.33 µs | 529.16 | 355.55 µs | 402.43 | -12.5% (better) |
+| 10,000      | 3,430 µs | 5,140 | 3,501 µs | 6,627 | -20.5% (better) |
+| 50,000      | 19,441 µs | 39,191 | 21,622 µs | 43,385 | -3.2% (better) |
 
 ---
 
@@ -379,6 +401,8 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 **Configuration:** 1 warmup iteration, 3 measurement iterations, 1 fork (JDK version effect isolated — both runs on JDK 25)
 
 ### 7.1 Environment for This Run
+
+<!-- no-delta: static OFF/ON study, not a run-over-run metric -->
 
 | Attribute         | Value                                                       |
 |-------------------|-------------------------------------------------------------|
@@ -390,11 +414,13 @@ Measures the per-caller-thread cost of a single reactive property assignment fan
 | JVM args (OFF)    | `--add-opens` for JOL reflection access, `-Djol.magicFieldOffset=true` |
 | JVM args (ON)     | Same as OFF plus `-XX:+UseCompactObjectHeaders`             |
 
-Both runs use the same JDK 25 build so the measured delta isolates the compact-header effect from any JDK-version change. For context: the pre-upgrade baseline (Sections 1–6) was collected on OpenJDK 21 — comparing those figures directly against a JDK-25 run would conflate JDK-version and compact-header effects.
+Both runs use the same JDK 25 build so the measured delta isolates the compact-header effect from any JDK-version change: holding the JDK constant across the OFF/ON pair is what lets this table attribute the reduction to compact headers alone rather than to a JDK upgrade.
 
 ### 7.2 JOL Heap Per Entity (heapPerEntityWithSubscribers, `BenchmarkEntity`)
 
 `GraphLayout.parseInstance(entity).totalSize()` measures the full reachable object graph of one entity, including publisher, subscriber list, and all backing fields.
+
+<!-- no-delta: static OFF/ON study, not a run-over-run metric -->
 
 | Subscriber Count | Headers OFF (bytes) | Headers ON (bytes) | Reduction (bytes) | Reduction (%) |
 |-----------------|--------------------|--------------------|-------------------|---------------|
